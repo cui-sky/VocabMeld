@@ -51,6 +51,12 @@
 3. Run one Build in Xcode (`⌘B`)
 4. Open Safari → Settings → Developer, then check "Allow unsigned extensions"
 
+### Browser on-device translation
+
+In the extension settings, open **翻译服务** and select **使用浏览器本地翻译**. Choose **准备语言包** for each translation direction you use. Once the browser displays **已就绪**, refresh existing tabs and use automatic processing or `Alt+T`.
+
+The browser translates selected words or phrases on your device without an API key. This works for webpages, chats, comments and the PDF reader. Selection respects replacement intensity and learned words. The browser model does not report CEFR levels. Switch back to API translation at any time.
+
 ### API Configuration
 
 1. Click the extension icon → Settings
@@ -90,7 +96,7 @@ Under More, manually upload or restore a WebDAV backup using the full HTTPS file
 
 - Enable automatic processing to annotate vocabulary in new chat replies and expanded Bilibili comments. Press `Alt+T` for manual processing.
 - Choose **打开本地 PDF** in the extension menu, then **选择 PDF** to open a file. The text reader supports page navigation and vocabulary annotations. Choose **查看原版** for the original layout and figures.
-- The reader extracts selectable text. Run OCR first on scanned pages. PDF parsing runs locally. Text selected for translation goes to your configured AI provider.
+- The reader extracts selectable text. Run OCR first on scanned pages. PDF parsing runs locally. Browser mode translates words locally. API mode sends text excerpts to your configured provider.
 
 **Recommended Setup**: Native Chinese + Learning English + B1 difficulty + Medium intensity
 

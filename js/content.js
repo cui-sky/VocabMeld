@@ -132,7 +132,11 @@
     return detectedLang === nativeLang;
   }
 
-  function getMemorizeWord(original, translation) {
+  function getMemorizeWord(original, translation, sourceLanguage) {
+    if (config.translationEngine === 'browser') {
+      const pair = VocabMeldLocalWords.direction(original, config, sourceLanguage || document.documentElement.lang);
+      return pair?.fromNative ? (translation || original) : original;
+    }
     return isNativeLanguage(detectLanguage(original), config.nativeLanguage)
       ? (translation || original)
       : original;
@@ -145,7 +149,11 @@
   // ============ 发音能力 ============
   function getSpeechSynthesisVoice(preferredVoice, lang) {
     if (!window.speechSynthesis?.getVoices) return null;
-    const voices = window.speechSynthesis.getVoices() || [];
+    let voices = window.speechSynthesis.getVoices() || [];
+    if (config?.translationEngine === 'browser') {
+      const language = lang.split('-')[0];
+      voices = voices.filter(voice => voice.localService && voice.lang.split('-')[0] === language);
+    }
     if (voices.length === 0) return null;
 
     if (preferredVoice) {
@@ -174,6 +182,7 @@
     utterance.rate = Number.isFinite(configuredRate) ? configuredRate : 1.0;
 
     const voice = getSpeechSynthesisVoice(config?.ttsVoice || '', utterance.lang);
+    if (config?.translationEngine === 'browser' && !voice) return false;
     if (voice) {
       utterance.voice = voice;
     }
@@ -184,6 +193,7 @@
   }
 
   async function speakWithFallback(text, lang) {
+    if (config?.translationEngine === 'browser') return speakWithWebSpeech(text, lang);
     const usedExtensionTts = await new Promise((resolve) => {
       if (!chrome?.runtime?.sendMessage) {
         resolve(false);
@@ -220,6 +230,7 @@
           );
 
           config = {
+            translationEngine: syncResult.translationEngine === 'browser' ? 'browser' : 'api',
             apiEndpoint: syncResult.apiEndpoint || 'https://api.deepseek.com/chat/completions',
             apiKey: syncResult.apiKey || '',
             modelName: syncResult.modelName || 'deepseek-chat',
@@ -468,7 +479,7 @@
         original, 
         word: translation, 
         addedAt: Date.now(),
-        difficulty: difficulty || 'B1'
+        difficulty: difficulty || (config.translationEngine === 'browser' ? '' : 'B1')
       });
       config.learnedWords = whitelist;
       await new Promise(resolve => chrome.storage.local.set({ learnedWords: whitelist }, resolve));
@@ -510,14 +521,16 @@
   async function translateAndAddToMemorize(word) {
     if (!word || !word.trim()) return;
 
+    const engine = config.translationEngine;
     const trimmedWord = word.trim();
     showToast(`正在翻译 "${trimmedWord}"...`);
 
     try {
       // 调用翻译API获取翻译结果
       const results = await translateSpecificWords([trimmedWord]);
+      if (engine !== config.translationEngine) return;
       if (results && results.length > 0) {
-        const memorizeWord = getMemorizeWord(trimmedWord, results[0].translation);
+        const memorizeWord = getMemorizeWord(trimmedWord, results[0].translation, results[0].sourceLanguage);
         const added = await addToMemorizeList(memorizeWord);
         if (!added || memorizeWord.toLowerCase() !== trimmedWord.toLowerCase()) {
           processSpecificWords([trimmedWord]).catch(console.error);
@@ -527,6 +540,11 @@
         addToMemorizeList(trimmedWord);
       }
     } catch (error) {
+      if (error.name === 'AbortError' || engine !== config.translationEngine) return;
+      if (config.translationEngine === 'browser') {
+        reportBrowserTranslationError(error);
+        return;
+      }
       console.error('[VocabMeld] Error translating word:', error);
       // 翻译失败，使用原文
       addToMemorizeList(trimmedWord);
@@ -686,13 +704,14 @@
   }
 
   // ============ 文本替换 ============
-  function createReplacementElement(original, translation, phonetic, difficulty) {
+  function createReplacementElement(original, translation, phonetic, difficulty, sourceLanguage) {
     const wrapper = document.createElement('span');
     wrapper.className = 'vocabmeld-translated';
     wrapper.setAttribute('data-original', original);
     wrapper.setAttribute('data-translation', translation);
     wrapper.setAttribute('data-phonetic', phonetic || '');
-    wrapper.setAttribute('data-difficulty', difficulty || 'B1');
+    wrapper.setAttribute('data-difficulty', difficulty || (config.translationEngine === 'browser' ? '' : 'B1'));
+    if (sourceLanguage) wrapper.dataset.sourceLanguage = sourceLanguage;
     
     // 根据配置的样式生成不同的HTML
     const style = config.translationStyle || 'translation-original';
@@ -762,7 +781,7 @@
         if (node.getRootNode().host) ensureShadowWordStyles(node);
         for (const { start, end, replacement } of matches.sort((a, b) => b.start - a.start)) {
           const original = node.data.slice(start, end);
-          const wrapper = createReplacementElement(original, replacement.translation, replacement.phonetic, replacement.difficulty);
+          const wrapper = createReplacementElement(original, replacement.translation, replacement.phonetic, replacement.difficulty, replacement.sourceLanguage);
           const before = node.data;
           const range = document.createRange();
           range.setStart(node, start);
@@ -878,7 +897,33 @@
   // ============ API 调用 ============
   const STOP_WORDS = new Set(['the', 'a', 'an', 'is', 'are', 'was', 'were', 'be', 'been', 'being', 'have', 'has', 'had', 'do', 'does', 'did', 'will', 'would', 'could', 'should', 'may', 'might', 'must', 'shall', 'can', 'need', 'dare', 'ought', 'used', 'to', 'of', 'in', 'for', 'on', 'with', 'at', 'by', 'from', 'as', 'into', 'through', 'during', 'before', 'after', 'above', 'below', 'between', 'under', 'again', 'further', 'then', 'once', 'here', 'there', 'when', 'where', 'why', 'how', 'all', 'each', 'few', 'more', 'most', 'other', 'some', 'such', 'no', 'nor', 'not', 'only', 'own', 'same', 'so', 'than', 'too', 'very', 'just', 'and', 'but', 'if', 'or', 'because', 'until', 'while', 'this', 'that', 'these', 'those', 'what', 'which', 'who', 'whom', 'i', 'you', 'he', 'she', 'it', 'we', 'they', 'me', 'him', 'her', 'us', 'them', 'my', 'your', 'his', 'its', 'our', 'their']);
 
-  async function translateText(text, includeShortWords = false) {
+  let lastBrowserError = '';
+  let lastBrowserErrorAt = 0;
+  function reportBrowserTranslationError(error) {
+    if (error.name === 'AbortError' || config.translationEngine !== 'browser') return;
+    const message = error.message || '请在扩展设置里检查本地翻译语言包。';
+    lastBrowserError = message;
+    if (Date.now() - lastBrowserErrorAt >= 30000) {
+      lastBrowserErrorAt = Date.now();
+      showToast(message);
+    }
+  }
+
+  async function translateText(text, includeShortWords = false, languageHint = '') {
+    if (config.translationEngine === 'browser') {
+      const pair = VocabMeldLocalWords.direction(text, config, languageHint);
+      if (!pair || (config.processMode === 'native-only' && !pair.fromNative) ||
+          (config.processMode === 'target-only' && pair.fromNative)) return { immediate: [], async: null };
+      const learned = (config.learnedWords || []).map(item => item.original?.toLowerCase());
+      const limit = INTENSITY_CONFIG[config.intensity]?.maxPerParagraph || 8;
+      const words = VocabMeldLocalWords.select(text, pair.sourceLanguage, limit, learned, includeShortWords);
+      const immediate = await VocabMeldLocalWords.translate(words, pair, config.cacheMaxSize);
+      if (immediate.length) {
+        const hits = immediate.filter(item => item.fromCache).length;
+        updateStats({ newWords: immediate.length - hits, cacheHits: hits, cacheMisses: immediate.length - hits });
+      }
+      return { immediate, async: null };
+    }
     if (!config.apiEndpoint) {
       throw new Error('API 未配置');
     }
@@ -1159,7 +1204,21 @@ ${filteredText}
   }
 
   // ============ 特定单词处理 ============
-  async function translateSpecificWords(targetWords) {
+  async function translateSpecificWords(targetWords, languageHint = '', refresh = false) {
+    if (config.translationEngine === 'browser') {
+      const groups = new Map();
+      for (const word of targetWords || []) {
+        const pair = VocabMeldLocalWords.direction(word, config, languageHint || document.documentElement.lang);
+        if (!pair) continue;
+        if (!groups.has(pair.sourceLanguage)) groups.set(pair.sourceLanguage, { pair, words: [] });
+        groups.get(pair.sourceLanguage).words.push(word);
+      }
+      const results = [];
+      for (const { pair, words } of groups.values()) {
+        results.push(...await VocabMeldLocalWords.translate(words, pair, config.cacheMaxSize, refresh));
+      }
+      return results;
+    }
     if (!config.apiEndpoint || !targetWords?.length) {
       return [];
     }
@@ -1304,8 +1363,34 @@ ${uncached.join(', ')}
     return allResults.filter(item => targetWords.some(w => w.toLowerCase() === item.original.toLowerCase()));
   }
 
-  // 根据上下文重新翻译单词
+  function updateWordOnPage(originalWord, result) {
+    for (const el of queryPageElements('.vocabmeld-translated')) {
+      if (el.dataset.original?.toLowerCase() !== originalWord.toLowerCase()) continue;
+      if (result.sourceLanguage && el.dataset.sourceLanguage !== result.sourceLanguage) continue;
+      el.dataset.translation = result.translation;
+      el.dataset.phonetic = result.phonetic || '';
+      el.dataset.difficulty = result.difficulty || (config.translationEngine === 'browser' ? '' : 'B1');
+      const style = config.translationStyle || 'translation-original';
+      el.classList.toggle('vocabmeld-translated-stacked', style === 'translation-stacked');
+      renderReplacementContent(el, el.dataset.original, result.translation, style);
+    }
+  }
+
+  // 本地引擎重新翻译所选词。API 模式可以额外发送上下文。
   async function retranslateWithContext(originalWord) {
+    const generation = pageGeneration;
+    if (config.translationEngine === 'browser') {
+      try {
+        const [word] = await translateSpecificWords([originalWord], currentTooltipElement?.dataset.sourceLanguage, true);
+        if (generation !== pageGeneration || !word) return;
+        updateWordOnPage(originalWord, word);
+        hideTooltip(true);
+        showToast('本地译词已更新');
+      } catch (error) {
+        reportBrowserTranslationError(error);
+      }
+      return;
+    }
     if (!config.apiEndpoint) {
       showToast('请先配置 API');
       return;
@@ -1387,6 +1472,7 @@ ${originalWord}
         });
       });
 
+      if (generation !== pageGeneration) return;
       const content = apiResponse.choices?.[0]?.message?.content || '';
       let result = null;
       
@@ -1413,6 +1499,7 @@ ${originalWord}
         difficulty: result.difficulty || 'B1'
       });
       await saveWordCache();
+      if (generation !== pageGeneration) return;
       
       // 清除旧的词典缓存并重新获取
       const dictionaryType = config.dictionaryType || 'zh-en';
@@ -1425,19 +1512,7 @@ ${originalWord}
       // 后台重新获取词典数据
       fetchDictionaryData(originalWord).catch(() => {});
       
-      // 更新页面上所有相同单词的显示
-      queryPageElements('.vocabmeld-translated').forEach(el => {
-        if (el.getAttribute('data-original')?.toLowerCase() === originalWord.toLowerCase()) {
-          el.setAttribute('data-translation', result.translation);
-          el.setAttribute('data-phonetic', result.phonetic || '');
-          el.setAttribute('data-difficulty', result.difficulty || 'B1');
-          
-          const style = config.translationStyle || 'translation-original';
-          el.classList.toggle('vocabmeld-translated-stacked', style === 'translation-stacked');
-          renderReplacementContent(el, originalWord, result.translation, style);
-        }
-      });
-      
+      updateWordOnPage(originalWord, result);
       hideTooltip();
       showToast(`已更新翻译: ${result.translation}`);
       
@@ -1480,7 +1555,13 @@ ${originalWord}
 
     const containers = new Set(textNodes.map(getMutationContainer).filter(Boolean));
     const originalText = new Map(Array.from(containers, element => [element, getTextContent(element)]));
-    const translations = await translateSpecificWords(targetWords);
+    let translations;
+    try {
+      translations = await translateSpecificWords(targetWords, config.targetLanguage);
+    } catch (error) {
+      if (config.translationEngine === 'browser') reportBrowserTranslationError(error);
+      throw error;
+    }
     if (!translations.length || generation !== pageGeneration || !config.enabled || !shouldProcessSite()) return 0;
 
     for (const container of containers) {
@@ -1802,7 +1883,7 @@ ${originalWord}
       let requests = 0;
       for (const segments of groups.values()) {
         for (let i = 0; i < segments.length; i += MAX_SEGMENTS_PER_REQUEST) {
-          if (requests++) await new Promise(resolve => setTimeout(resolve, REQUEST_INTERVAL_MS));
+          if (requests++ && config.translationEngine !== 'browser') await new Promise(resolve => setTimeout(resolve, REQUEST_INTERVAL_MS));
           if (generation !== pageGeneration) return;
           const batch = segments.slice(i, i + MAX_SEGMENTS_PER_REQUEST).filter(isCurrentSegment);
           if (batch.length) await processBatchSegments(batch, learned);
@@ -1833,10 +1914,10 @@ ${originalWord}
   async function processBatchSegments(segments, learned) {
     for (const { element } of segments) element.setAttribute('data-vocabmeld-loading', 'true');
     const applied = new Map();
-    function applyResults(results) {
+    function applyResults(results, batch) {
       if (!results?.length) return;
       const learnedNow = new Set((config.learnedWords || []).map(w => w.original?.toLowerCase()));
-      for (const segment of segments) {
+      for (const segment of batch) {
         if (!isCurrentSegment(segment) || getTextContent(segment.element) !== segment.text) continue;
         const words = applied.get(segment) || new Set();
         const source = segment.text.toLowerCase();
@@ -1853,13 +1934,21 @@ ${originalWord}
     }
     let failed = false;
     try {
-      const result = await translateText(segments.map(s => s.filteredText).join('\n\n---\n\n'),
-        segments.some(s => minimumTextLength(s.element) < 20));
-      applyResults(result.immediate);
-      if (result.async) applyResults(await result.async);
+      const browser = config.translationEngine === 'browser';
+      const batches = browser ? segments.map(segment => [segment]) : [segments];
+      for (const batch of batches) {
+        if (!batch.some(isCurrentSegment)) continue;
+        const hint = browser ? batch[0].element.closest('[lang]')?.lang || document.documentElement.lang : '';
+        const result = await translateText(batch.map(s => s.filteredText).join('\n\n---\n\n'),
+          batch.some(s => minimumTextLength(s.element) < 20), hint);
+        applyResults(result.immediate, batch);
+        if (result.async) applyResults(await result.async, batch);
+      }
+      if (browser) lastBrowserError = '';
     } catch (error) {
       failed = true;
-      console.error('[VocabMeld] Batch processing error:', error);
+      if (config.translationEngine === 'browser') reportBrowserTranslationError(error);
+      else console.error('[VocabMeld] Batch processing error:', error);
     } finally {
       for (const segment of segments) {
         if (!isCurrentSegment(segment)) continue;
@@ -2151,9 +2240,11 @@ ${originalWord}
 
   // 获取词典数据（根据配置选择 API）
   async function fetchDictionaryData(word) {
+    if (config.translationEngine === 'browser') return null;
     const dictionaryType = config.dictionaryType || 'en-en';
     const cacheKey = `${word.toLowerCase()}_${dictionaryType}`;
     const cached = await getDictCacheValue(cacheKey);
+    if (config.translationEngine === 'browser') return null;
     if (cached !== undefined) return cached;
     if (pendingDictionaryRequests.has(cacheKey)) return pendingDictionaryRequests.get(cacheKey);
 
@@ -2232,7 +2323,7 @@ ${originalWord}
     const difficulty = element.getAttribute('data-difficulty');
     
     // 检查是否已在记忆列表中
-    const memorizeWord = getMemorizeWord(original, translation);
+    const memorizeWord = getMemorizeWord(original, translation, element.dataset.sourceLanguage);
     const isInMemorizeList = (config.memorizeList || []).some(w =>
       w.word.toLowerCase() === memorizeWord.toLowerCase()
     );
@@ -2302,14 +2393,18 @@ ${originalWord}
     const retranslateButton = tooltip.querySelector('.vocabmeld-btn-retranslate');
 
     tooltipWord.textContent = translation;
+    if (!difficulty) tooltipBadge.remove();
     tooltipBadge.textContent = difficulty;
     tooltipBadge.setAttribute('data-difficulty', difficulty);
     memorizeButton.classList.toggle('active', isInMemorizeList);
     memorizeButton.title = isInMemorizeList ? '已在记忆列表' : '添加到记忆列表';
     memorizeButton.setAttribute('data-original', original);
     memorizeButton.setAttribute('data-translation', translation);
-    phoneticText.textContent = phonetic;
-    phoneticElement.hidden = !phonetic || !config.showPhonetic;
+    const browserVoice = config.translationEngine === 'browser' && getSpeechSynthesisVoice(config.ttsVoice, targetLang);
+    phoneticText.textContent = browserVoice ? '本机朗读' : phonetic;
+    phoneticElement.hidden = !browserVoice && (!phonetic || !config.showPhonetic);
+    phoneticElement.dataset.sourceLanguage = element.dataset.sourceLanguage || '';
+    memorizeButton.dataset.sourceLanguage = element.dataset.sourceLanguage || '';
     phoneticElement.setAttribute('data-original', original);
     phoneticElement.setAttribute('data-translation', translation);
     tooltip.querySelector('.vocabmeld-tooltip-original').textContent = `原文: ${original}`;
@@ -2317,6 +2412,7 @@ ${originalWord}
     learnedButton.setAttribute('data-translation', translation);
     learnedButton.setAttribute('data-difficulty', difficulty);
     retranslateButton.setAttribute('data-original', original);
+    if (config.translationEngine === 'browser') retranslateButton.title = '用本地语言包重新翻译此词';
 
     const position = getTooltipPosition(
       element.getBoundingClientRect(),
@@ -2327,7 +2423,9 @@ ${originalWord}
     tooltip.style.left = `${position.left}px`;
     tooltip.style.top = `${position.top}px`;
     
-    if (dictWord) {
+    if (config.translationEngine === 'browser') {
+      tooltip.querySelector('.vocabmeld-tooltip-dict').remove();
+    } else if (dictWord) {
       const dictContainer = tooltip.querySelector('.vocabmeld-tooltip-dict');
       dictContainer.textContent = '加载词典...';
       fetchDictionaryData(dictWord).then(data => {
@@ -2438,6 +2536,11 @@ ${originalWord}
         const original = speakBtn.getAttribute('data-original');
         const translation = speakBtn.getAttribute('data-translation');
         
+        if (config.translationEngine === 'browser') {
+          const word = speakBtn.dataset.sourceLanguage === config.targetLanguage ? original : translation;
+          speakWithFallback(word, config.targetLanguage);
+          return;
+        }
         // 检测 original 是否是目标语言
         const originalLang = detectLanguage(original);
         const isOriginalTargetLang = (originalLang === 'en' && config.targetLanguage === 'en') ||
@@ -2464,7 +2567,7 @@ ${originalWord}
         const original = memorizeBtn.getAttribute('data-original');
         const translation = memorizeBtn.getAttribute('data-translation');
         const isActive = memorizeBtn.classList.contains('active');
-        const wordToAdd = getMemorizeWord(original, translation);
+        const wordToAdd = getMemorizeWord(original, translation, memorizeBtn.dataset.sourceLanguage);
 
         if (!isActive) {
           addToMemorizeList(wordToAdd);
@@ -2497,7 +2600,7 @@ ${originalWord}
         e.stopPropagation();
         const original = learnedBtn.getAttribute('data-original');
         const translation = learnedBtn.getAttribute('data-translation');
-        const difficulty = learnedBtn.getAttribute('data-difficulty') || 'B1';
+        const difficulty = learnedBtn.getAttribute('data-difficulty');
         
         addToWhitelist(original, translation, difficulty);
         restoreAllSameWord(original);
@@ -2571,6 +2674,15 @@ ${originalWord}
       if (areaName !== 'sync' || !config) return;
       if (!Object.keys(changes).some(key => key in config || key === 'blacklist')) return;
       const wasActive = !!intersectionObserver;
+      const engineChanged = !!(changes.translationEngine || changes.nativeLanguage || changes.targetLanguage);
+      if (engineChanged) {
+        if (changes.translationEngine) config.translationEngine = changes.translationEngine.newValue === 'browser' ? 'browser' : 'api';
+        VocabMeldLocalWords.reset();
+        lastBrowserError = '';
+        lastBrowserErrorAt = 0;
+        hideTooltip(true);
+        restoreAll();
+      }
       loadConfig().then(() => {
         if (changes.theme) updateUITheme();
         if (!config.enabled || !shouldProcessSite()) {
@@ -2578,8 +2690,8 @@ ${originalWord}
           return;
         }
         const reset = ['difficultyRange', 'difficultyLevel', 'intensity', 'translationStyle',
-          'processMode', 'nativeLanguage', 'targetLanguage'].some(key => key in changes);
-        if (reset) restoreAll();
+          'processMode', 'nativeLanguage', 'targetLanguage', 'translationEngine'].some(key => key in changes);
+        if (reset && !engineChanged) restoreAll();
         const activationChanged = ['autoProcess', 'enabled', 'siteMode', 'allowedSites',
           'excludedSites', 'blacklist'].some(key => key in changes);
         if ((reset && (wasActive || config.autoProcess)) ||
@@ -2622,6 +2734,7 @@ ${originalWord}
       }
       if (message.action === 'getStatus') {
         sendResponse({
+          browserTranslationError: lastBrowserError,
           processed: processedCount,
           isProcessing,
           enabled: config?.enabled
@@ -2644,7 +2757,7 @@ ${originalWord}
       if (!document.hidden && visibleShadowHosts.size && shadowTimer === null) checkShadowHosts();
     });
     if (isPdfReader()) document.addEventListener('vocabmeld-process-pdf', processPage);
-    if (config.autoProcess && config.enabled && config.apiEndpoint) processPage();
+    if (config.autoProcess && config.enabled && (config.translationEngine === 'browser' || config.apiEndpoint)) processPage();
   }
 
   // 启动

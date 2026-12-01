@@ -13,14 +13,14 @@
       <div class="sidebar-header">
         <img src="icons/icon48.png" alt="VocabMeld" class="sidebar-logo">
         <h1>VocabMeld</h1>
-        <span class="version">v1.2.0</span>
+        <span class="version" id="extensionVersion"></span>
       </div>
       <nav class="sidebar-nav">
         <a href="#api" class="nav-item active" data-section="api">
           <svg viewBox="0 0 24 24" width="20" height="20">
             <path fill="currentColor" d="M12,1L3,5V11C3,16.55 6.84,21.74 12,23C17.16,21.74 21,16.55 21,11V5L12,1M12,5A3,3 0 0,1 15,8A3,3 0 0,1 12,11A3,3 0 0,1 9,8A3,3 0 0,1 12,5M17.13,17C15.92,18.85 14.11,20.24 12,20.92C9.89,20.24 8.08,18.85 6.87,17C6.53,16.5 6.24,16 6,15.47C6,13.82 8.71,12.47 12,12.47C15.29,12.47 18,13.79 18,15.47C17.76,16 17.47,16.5 17.13,17Z"/>
           </svg>
-          API 配置
+          翻译服务
         </a>
         <a href="#learning" class="nav-item" data-section="learning">
           <svg viewBox="0 0 24 24" width="20" height="20">
@@ -65,10 +65,21 @@
     <main class="main-content">
       <!-- API 配置 -->
       <section id="api" class="settings-section active">
-        <h2>API 配置</h2>
-        <p class="section-desc">管理 AI 服务节点，支持多节点轮询和自动故障转移</p>
-
+        <h2>翻译服务</h2>
         <div class="form-group">
+          <label for="translationEngine">翻译方式</label>
+          <select id="translationEngine">
+            <option value="api">使用 API 节点</option>
+            <option value="browser">使用浏览器本地翻译</option>
+          </select>
+        </div>
+
+        <div class="form-group" id="browserModelSettings" hidden>
+          <p>本地翻译在这台设备上运行。首次使用时，浏览器可能需要下载语言包。</p>
+          <p class="help-text">语言和翻译方向跟随“学习偏好”。本地模式按替换强度选词，提供译文，省略 CEFR 等级、音标和在线词典。</p>
+          <div id="localLanguagePacks"></div>
+        </div>
+        <div class="form-group" id="apiEndpointSettings">
           <div class="endpoints-header">
             <label>API 节点</label>
             <button type="button" class="btn btn-primary btn-sm" id="addEndpointBtn">
@@ -226,7 +237,7 @@
           </div>
         </div>
 
-        <div class="form-group">
+        <div class="form-group" data-api-setting>
           <label>难度区间 (CEFR)</label>
           <div class="difficulty-selector">
             <div class="difficulty-range">
@@ -342,7 +353,7 @@
             </label>
           </div>
 
-          <div class="toggle-item">
+          <div class="toggle-item" data-api-setting>
             <div class="toggle-info">
               <span class="toggle-title">显示音标</span>
               <span class="toggle-desc">在悬停提示中显示学习语言的音标</span>
@@ -365,7 +376,7 @@
           </div>
         </div>
 
-        <div class="form-group">
+        <div class="form-group" data-api-setting>
           <label>词典类型</label>
           <div class="intensity-selector">
             <label class="intensity-option">
@@ -962,6 +973,7 @@
   <!-- 全局提示 -->
   <div class="global-toast" id="globalToast"></div>
 
+  <script src="js/browser-translator.js"></script>
   <script src="js/options.js"></script>
 </body>
 </html>

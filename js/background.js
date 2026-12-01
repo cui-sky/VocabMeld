@@ -1,3 +1,4 @@
+import './browser-translator.js';
 import { processTabPage } from './pdf-tabs.mjs';
 
 /**
@@ -329,8 +330,43 @@ chrome.commands.onCommand.addListener((command, tab) => {
   }
 });
 
+// A service worker runs at the extension origin, including for requests from
+// HTTP pages, PDFs and shadow DOM. Models are first prepared in Settings.
+async function translateInBrowser({ words, sourceLanguage, targetLanguage }) {
+  if (!Array.isArray(words) || words.length > 100 ||
+      words.some(word => typeof word !== 'string' || !word.trim() || word.length > 256)) {
+    throw new Error('请选择长度不超过 256 个字符的词或短语。');
+  }
+  const engine = globalThis.VocabMeldBrowserTranslator;
+  const translations = [];
+  for (const word of words) {
+    translations.push(await engine.translate(word, sourceLanguage, targetLanguage));
+  }
+  return translations;
+}
+
+// Recheck the mode in the worker: a tab opened before a settings change may
+// still have its previous content script or a queued request.
+async function runInApiMode(operation) {
+  const { translationEngine } = await chrome.storage.sync.get('translationEngine');
+  if (translationEngine === 'browser') throw new Error('当前使用浏览器本地翻译。');
+  return operation();
+}
+
 // 消息处理
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message.action === 'browserTranslateWords') {
+    translateInBrowser(message)
+      .then(translations => sendResponse({ success: true, translations }))
+      .catch(error => sendResponse({ success: false, error: error.message, code: error.code }));
+    return true;
+  }
+
+  if (message.action === 'browserTranslatorSupported') {
+    sendResponse({ supported: globalThis.VocabMeldBrowserTranslator.isSupported() });
+    return false;
+  }
+
   // 语音合成
   if (message.action === 'speak') {
     const text = message.text;
@@ -405,7 +441,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   
   // 发送 API 请求（避免 CORS 问题）- 使用多节点轮询
   if (message.action === 'apiRequest') {
-    callApiWithRetry(message.body, 3, message._debugText)
+    runInApiMode(() => callApiWithRetry(message.body, 3, message._debugText))
       .then(data => sendResponse({ success: true, data }))
       .catch(error => sendResponse({ success: false, error: error.message }));
     return true;
@@ -413,7 +449,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   // 发送 API 请求（指定节点，不使用轮询）
   if (message.action === 'apiRequestDirect') {
-    callApi(message.endpoint, message.apiKey, message.body)
+    runInApiMode(() => callApi(message.endpoint, message.apiKey, message.body))
       .then(data => sendResponse({ success: true, data }))
       .catch(error => sendResponse({ success: false, error: error.message }));
     return true;
@@ -421,7 +457,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   
   // 通用 fetch 代理（用于第三方 API，避免 CORS）
   if (message.action === 'fetchProxy') {
-    fetch(message.url)
+    runInApiMode(() => fetch(message.url))
       .then(response => {
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         return response.json();

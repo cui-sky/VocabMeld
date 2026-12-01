@@ -79,6 +79,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     // 导航
     navItems: document.querySelectorAll('.nav-item'),
     sections: document.querySelectorAll('.settings-section'),
+    translationEngine: document.getElementById('translationEngine'),
+    browserModelSettings: document.getElementById('browserModelSettings'),
+    localLanguagePacks: document.getElementById('localLanguagePacks'),
+    apiEndpointSettings: document.getElementById('apiEndpointSettings'),
 
     // API 节点列表
     endpointsList: document.getElementById('endpointsList'),
@@ -445,6 +449,155 @@ document.addEventListener('DOMContentLoaded', async () => {
   let tooltipHideTimeout = null;
   let dictCache = new Map();
   let currentSettings = {};
+  let packView = null;
+  let packViewKey = '';
+
+  function localTranslationSelected() {
+    return elements.translationEngine.value === 'browser';
+  }
+
+  function renderTranslationEngine() {
+    const local = localTranslationSelected();
+    elements.browserModelSettings.hidden = !local;
+    elements.apiEndpointSettings.hidden = local;
+    document.querySelectorAll('[data-api-setting]').forEach(el => { el.hidden = local; });
+    const native = elements.nativeLanguage;
+    const target = elements.targetLanguage;
+    const mode = document.querySelector('input[name="processMode"]:checked')?.value || 'both';
+    const key = [local, native.value, target.value, mode].join(':');
+    if (key === packViewKey) return;
+    packViewKey = key;
+    packView?.abort();
+    packView = new AbortController();
+    const packs = elements.localLanguagePacks;
+    packs.replaceChildren();
+    if (!local) return;
+    const engine = globalThis.VocabMeldBrowserTranslator;
+    if (!engine?.isSupported()) {
+      packs.textContent = '当前浏览器没有启用本地翻译接口。请检查浏览器版本和本地翻译设置。';
+      return;
+    }
+    if (native.value === target.value) {
+      packs.textContent = '请在“学习偏好”中选择两种不同的语言。';
+      return;
+    }
+    const signal = packView.signal;
+    packs.textContent = '正在检查扩展的本地翻译服务…';
+    chrome.runtime.sendMessage({ action: 'browserTranslatorSupported' }).then(result => {
+      if (signal.aborted) return;
+      if (!result?.supported) {
+        packs.textContent = '当前浏览器尚不能在扩展中执行本地翻译。请更新浏览器后重试。';
+        return;
+      }
+      packs.replaceChildren();
+      if (mode !== 'target-only') addLanguagePack(engine, native, target, signal);
+      if (mode !== 'native-only') addLanguagePack(engine, target, native, signal);
+    }).catch(error => {
+      if (signal.aborted) return;
+      packs.textContent = '无法连接扩展的翻译服务。' + (error?.message || '');
+      const retry = document.createElement('button');
+      retry.type = 'button';
+      retry.className = 'btn btn-primary btn-sm';
+      retry.textContent = '重新检查';
+      retry.addEventListener('click', () => {
+        packViewKey = '';
+        renderTranslationEngine();
+      });
+      packs.append(retry);
+    });
+  }
+
+  function addLanguagePack(engine, source, target, signal) {
+    const from = source.value;
+    const to = target.value;
+    const row = document.createElement('div');
+    row.className = 'local-pack-row';
+    const title = document.createElement('strong');
+    title.textContent = source.selectedOptions[0].textContent + ' → ' + target.selectedOptions[0].textContent;
+    const status = document.createElement('span');
+    status.className = 'help-text';
+    status.setAttribute('role', 'status');
+    status.textContent = '正在检查可用性…';
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'btn btn-primary btn-sm';
+    button.textContent = '准备语言包';
+    button.hidden = true;
+    row.append(title, status, button);
+    elements.localLanguagePacks.append(row);
+
+    const showError = error => {
+      if (signal.aborted) return;
+      status.textContent = '语言包准备失败。' + (error?.message || '请稍后重试。');
+      button.textContent = '重试';
+      button.hidden = false;
+      button.disabled = false;
+    };
+    engine.availability(from, to).then(state => {
+      if (signal.aborted) return;
+      const labels = {
+        available: '已就绪',
+        downloadable: '可准备，浏览器会按需下载。',
+        downloading: '语言包正在下载。',
+        unavailable: '当前浏览器无法提供这个语言方向。'
+      };
+      status.textContent = labels[state] || labels.unavailable;
+      button.hidden = state !== 'downloadable' && state !== 'downloading';
+      if (state === 'downloading') button.textContent = '查看下载进度';
+    }).catch(showError);
+
+    let attempt = null;
+    let stallTimer;
+    signal.addEventListener('abort', () => {
+      clearTimeout(stallTimer);
+      attempt?.abort();
+    }, { once: true });
+
+    button.addEventListener('click', async () => {
+      if (attempt) {
+        clearTimeout(stallTimer);
+        attempt.abort();
+        attempt = null;
+        status.textContent = '已取消本次准备。';
+        button.textContent = '重试';
+        return;
+      }
+      const controller = new AbortController();
+      attempt = controller;
+      button.textContent = '取消';
+      status.textContent = '正在准备语言包…';
+      let lastProgress = 0;
+      const watchProgress = () => {
+        clearTimeout(stallTimer);
+        stallTimer = setTimeout(() => {
+          if (controller.signal.aborted || attempt !== controller) return;
+          const last = lastProgress > 0 ? '上次进度为 ' + Math.round(lastProgress * 100) + '%。' : '';
+          status.textContent = '浏览器已超过 30 秒没有报告新进度。' + last + '可以继续等待，或取消后重试。';
+        }, 30_000);
+      };
+      watchProgress();
+      try {
+        // The browser requires a real user gesture to initiate a download.
+        await engine.prepare(from, to, { signal: controller.signal, onProgress(fraction) {
+          if (controller.signal.aborted || !Number.isFinite(fraction) || fraction <= lastProgress) return;
+          lastProgress = fraction;
+          watchProgress();
+          const percent = Math.round(fraction * 100);
+          status.textContent = fraction < 1 ? '正在下载 ' + percent + '%' : '下载完成，正在初始化…';
+        } });
+        if (controller.signal.aborted) return;
+        status.textContent = '已就绪';
+        button.hidden = true;
+      } catch (error) {
+        if (!controller.signal.aborted) showError(error);
+      } finally {
+        if (attempt === controller) {
+          clearTimeout(stallTimer);
+          attempt = null;
+        }
+      }
+    });
+  }
 
   function createWordTooltip() {
     if (wordTooltip) return wordTooltip;
@@ -475,27 +628,28 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     const { original, translation, phonetic, difficulty } = wordData;
     const dictionaryType = currentSettings.dictionaryType || 'zh-en';
+    const local = localTranslationSelected();
 
     wordTooltip.innerHTML = `
       <div class="word-tooltip-header">
-        <span class="word-tooltip-word">${original}</span>
-        ${difficulty ? `<span class="word-tooltip-badge">${difficulty}</span>` : ''}
+        <span class="word-tooltip-word">${escapeHtml(original)}</span>
+        ${difficulty ? `<span class="word-tooltip-badge">${escapeHtml(difficulty)}</span>` : ''}
       </div>
-      ${phonetic ? `<div class="word-tooltip-phonetic">${phonetic}</div>` : ''}
-      ${translation ? `<div class="word-tooltip-original">释义: ${translation}</div>` : ''}
-      <div class="word-tooltip-dict">
-        <div class="word-tooltip-dict-loading">加载词典...</div>
-      </div>
+      ${phonetic ? `<div class="word-tooltip-phonetic">${escapeHtml(phonetic)}</div>` : ''}
+      ${translation ? `<div class="word-tooltip-original">释义：${escapeHtml(translation)}</div>` : ''}
+      ${local ? (!translation ? '<div class="word-tooltip-original">还没有保存释义</div>' : '') :
+        '<div class="word-tooltip-dict"><div class="word-tooltip-dict-loading">加载词典…</div></div>'}
     `;
 
     const rect = element.getBoundingClientRect();
     wordTooltip.style.left = rect.right + 8 + 'px';
     wordTooltip.style.top = rect.top + 'px';
     wordTooltip.style.display = 'block';
+    if (local) return;
 
     // 异步加载词典数据
     fetchDictionaryData(original, dictionaryType).then(dictData => {
-      if (wordTooltip.style.display !== 'none') {
+      if (!localTranslationSelected() && wordTooltip.style.display !== 'none') {
         updateTooltipDictionary(dictData);
       }
     });
@@ -525,11 +679,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     for (const meaning of dictData.meanings) {
       html += `<div class="word-tooltip-dict-entry">`;
       if (meaning.partOfSpeech) {
-        html += `<span class="word-tooltip-dict-pos">${meaning.partOfSpeech}</span>`;
+        html += `<span class="word-tooltip-dict-pos">${escapeHtml(meaning.partOfSpeech)}</span>`;
       }
       html += `<ul class="word-tooltip-dict-defs">`;
       for (const def of meaning.definitions) {
-        html += `<li>${def}</li>`;
+        html += `<li>${escapeHtml(def)}</li>`;
       }
       html += `</ul></div>`;
     }
@@ -734,17 +888,19 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // 加载可用声音列表（只显示学习语言相关的声音）
   function loadVoices(selectedVoice, resetIfMismatch = false) {
+    const local = localTranslationSelected();
     const renderFallbackVoices = () => {
       getWebSpeechVoices()
-        .then(voices => voices.map(voice => ({
+        .then(voices => voices.filter(voice => !local || voice.localService).map(voice => ({
           voiceName: voice.name,
           lang: voice.lang || ''
         })))
-        .then(mapped => renderVoiceOptions(mapped, selectedVoice, resetIfMismatch))
-        .catch(() => renderVoiceOptions([], selectedVoice, resetIfMismatch));
+        .then(mapped => {
+          if (local === localTranslationSelected()) renderVoiceOptions(mapped, selectedVoice, resetIfMismatch);
+        });
     };
 
-    if (!chrome?.runtime?.sendMessage) {
+    if (local || !chrome?.runtime?.sendMessage) {
       renderFallbackVoices();
       return;
     }
@@ -752,6 +908,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     try {
       chrome.runtime.sendMessage({ action: 'getVoices' }, (response) => {
         const hasRuntimeError = !!chrome.runtime.lastError;
+        if (localTranslationSelected()) return;
         const voices = response?.voices;
         if (hasRuntimeError || response?.error || !Array.isArray(voices) || voices.length === 0) {
           renderFallbackVoices();
@@ -1254,6 +1411,8 @@ document.addEventListener('DOMContentLoaded', async () => {
       elements.processModeRadios.forEach(radio => {
         radio.checked = radio.value === processMode;
       });
+      elements.translationEngine.value = result.translationEngine === 'browser' ? 'browser' : 'api';
+      renderTranslationEngine();
       
       // 行为设置
       elements.autoProcess.checked = result.autoProcess ?? false;
@@ -1356,14 +1515,14 @@ document.addEventListener('DOMContentLoaded', async () => {
       original: w.original,
       word: w.word,
       addedAt: w.addedAt,
-      difficulty: w.difficulty || 'B1' // 如果已学会词汇有难度信息则使用，否则默认B1
+      difficulty: w.difficulty || ''
     }));
     
     allMemorizeWords = memorizeList.map(w => ({
       original: w.word,
       word: '',
       addedAt: w.addedAt,
-      difficulty: w.difficulty || 'B1' // 如果需记忆词汇有难度信息则使用，否则默认B1
+      difficulty: w.difficulty || ''
     }));
     
     // 应用搜索和筛选
@@ -1379,7 +1538,7 @@ document.addEventListener('DOMContentLoaded', async () => {
           original: word, 
           word: item.translation, 
           addedAt: item.timestamp,
-          difficulty: item.difficulty || 'B1',
+          difficulty: item.difficulty || '',
           phonetic: item.phonetic || '',
           cacheKey: item.key // 保存完整的缓存key用于删除
         };
@@ -1402,16 +1561,16 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     container.innerHTML = words.map(w => `
       <div class="word-item">
-        <button class="word-speak" data-word="${w.original}" title="播放发音">
+        <button class="word-speak" data-word="${escapeHtml(w.original)}" title="播放发音">
           <svg viewBox="0 0 24 24" width="16" height="16">
             <path fill="currentColor" d="M14,3.23V5.29C16.89,6.15 19,8.83 19,12C19,15.17 16.89,17.84 14,18.7V20.77C18,19.86 21,16.28 21,12C21,7.72 18,4.14 14,3.23M16.5,12C16.5,10.23 15.5,8.71 14,7.97V16C15.5,15.29 16.5,13.76 16.5,12M3,9V15H7L12,20V4L7,9H3Z"/>
           </svg>
         </button>
-        <span class="word-original" data-original="${w.original}" data-translation="${w.word || ''}" data-phonetic="${w.phonetic || ''}" data-difficulty="${w.difficulty || ''}">${w.original}</span>
-        ${w.word ? `<span class="word-translation">${w.word}</span>` : ''}
-        ${w.difficulty ? `<span class="word-difficulty difficulty-${w.difficulty.toLowerCase()}">${w.difficulty}</span>` : ''}
+        <span class="word-original" data-original="${escapeHtml(w.original)}" data-translation="${escapeHtml(w.word)}" data-phonetic="${escapeHtml(w.phonetic)}" data-difficulty="${escapeHtml(w.difficulty)}">${escapeHtml(w.original)}</span>
+        ${w.word ? `<span class="word-translation">${escapeHtml(w.word)}</span>` : ''}
+        ${CEFR_LEVELS.includes(w.difficulty) ? `<span class="word-difficulty difficulty-${w.difficulty.toLowerCase()}">${w.difficulty}</span>` : ''}
         <span class="word-date">${formatDate(w.addedAt)}</span>
-        ${type !== 'cached' ? `<button class="word-remove" data-word="${w.original}" data-type="${type}">&times;</button>` : `<button class="word-remove" data-key="${w.cacheKey || ''}" data-type="cached">&times;</button>`}
+        ${type !== 'cached' ? `<button class="word-remove" data-word="${escapeHtml(w.original)}" data-type="${type}">&times;</button>` : `<button class="word-remove" data-key="${escapeHtml(w.cacheKey)}" data-type="cached">&times;</button>`}
       </div>
     `).join('');
 
@@ -1460,9 +1619,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   }
 
-  function getPreferredSpeechVoice(preferredVoice, lang) {
+  function getPreferredSpeechVoice(preferredVoice, lang, localOnly) {
     if (!window.speechSynthesis?.getVoices) return null;
-    const voices = window.speechSynthesis.getVoices() || [];
+    const voices = (window.speechSynthesis.getVoices() || []).filter(voice => !localOnly || voice.localService);
     if (voices.length === 0) return null;
 
     if (preferredVoice) {
@@ -1476,10 +1635,10 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (langMatch) return langMatch;
     }
 
-    return voices[0] || null;
+    return localOnly ? null : voices[0];
   }
 
-  function speakViaWebSpeech(text, lang, rate, preferredVoice) {
+  function speakViaWebSpeech(text, lang, rate, preferredVoice, localOnly = false) {
     if (!text || !window.speechSynthesis || typeof SpeechSynthesisUtterance === 'undefined') {
       return false;
     }
@@ -1490,7 +1649,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     const numericRate = Number(rate);
     utterance.rate = Number.isFinite(numericRate) ? numericRate : 1.0;
 
-    const voice = getPreferredSpeechVoice(preferredVoice, utterance.lang);
+    const voice = getPreferredSpeechVoice(preferredVoice, utterance.lang, localOnly);
+    if (localOnly && !voice) return false;
     if (voice) {
       utterance.voice = voice;
     }
@@ -1503,10 +1663,16 @@ document.addEventListener('DOMContentLoaded', async () => {
   function speakTextWithFallback(text, lang) {
     if (!text) return;
 
-    chrome.storage.sync.get(['ttsRate', 'ttsVoice'], (settings) => {
+    chrome.storage.sync.get(['ttsRate', 'ttsVoice', 'translationEngine'], (settings) => {
       const ttsRate = Number(settings?.ttsRate);
       const rate = Number.isFinite(ttsRate) ? ttsRate : 1.0;
       const preferredVoice = settings?.ttsVoice || '';
+      if (localTranslationSelected() || settings.translationEngine === 'browser') {
+        if (!speakViaWebSpeech(text, lang, rate, preferredVoice, true)) {
+          showGlobalToast('这台设备还没有可用的本地语音。');
+        }
+        return;
+      }
 
       const fallback = () => {
         speakViaWebSpeech(text, lang, rate, preferredVoice);
@@ -1720,7 +1886,21 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
 
     // 下拉框 - 改变时保存
-    elements.nativeLanguage.addEventListener('change', () => debouncedSave(200));
+    elements.translationEngine.addEventListener('change', async () => {
+      renderTranslationEngine();
+      loadVoices(elements.ttsVoice.value);
+      if (wordTooltip) wordTooltip.style.display = 'none';
+      try {
+        await chrome.storage.sync.set({ translationEngine: elements.translationEngine.value });
+      } catch (error) {
+        showGlobalToast('保存翻译方式失败。' + error.message, 'error');
+        loadSettings();
+      }
+    });
+    elements.nativeLanguage.addEventListener('change', () => {
+      renderTranslationEngine();
+      debouncedSave(200);
+    });
     
     // 缓存上限 - 改变时保存
     elements.cacheMaxSizeRadios.forEach(radio => {
@@ -1737,6 +1917,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     
     // 学习语言改变时，重新加载声音列表
     elements.targetLanguage.addEventListener('change', () => {
+      renderTranslationEngine();
       debouncedSave(200);
       // 重新加载声音列表，并重置不匹配的声音设置
       loadVoices(elements.ttsVoice.value, true);
@@ -1756,7 +1937,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
 
     elements.processModeRadios.forEach(radio => {
-      radio.addEventListener('change', () => debouncedSave(200));
+      radio.addEventListener('change', () => {
+        renderTranslationEngine();
+        debouncedSave(200);
+      });
     });
 
     elements.translationStyleRadios.forEach(radio => {
@@ -2161,6 +2345,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             Object.entries(syncData.apiConfigs).map(([name, config]) => [name, { ...config, apiKey: '' }])
           );
         exportData.settings = {
+          translationEngine: syncData.translationEngine === 'browser' ? 'browser' : 'api',
           apiEndpoints,
           apiEndpoint: syncData.apiEndpoint,
           apiKey: includeApiKeys ? syncData.apiKey : '',
@@ -2254,7 +2439,10 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
       const syncUpdates = {};
       const localUpdates = {};
+      if (Object.hasOwn(data.settings || {}, 'translationEngine') &&
+          !['api', 'browser'].includes(data.settings.translationEngine)) throw new Error('翻译方式不受支持');
       const settingsKeys = [
+        'translationEngine',
         'apiEndpoints', 'apiEndpoint', 'apiKey', 'modelName', 'apiConfigs', 'currentApiConfig',
         'nativeLanguage', 'targetLanguage', 'difficultyLevel', 'difficultyRange', 'intensity',
         'processMode', 'autoProcess', 'showPhonetic', 'dictionaryType', 'showAddMemorize',
@@ -2511,12 +2699,22 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   // 初始化
+  document.getElementById('extensionVersion').textContent = 'v' + chrome.runtime.getManifest().version;
   bindEvents();
   loadSettings();
   loadSectionFromHash(); // 从 hash 恢复页面
 
   // 监听 storage 变化（实时响应其他页面的主题切换）
   chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName === 'sync' && changes.translationEngine) {
+      const engine = changes.translationEngine.newValue === 'browser' ? 'browser' : 'api';
+      if (engine !== elements.translationEngine.value) {
+        elements.translationEngine.value = engine;
+        renderTranslationEngine();
+        loadVoices(elements.ttsVoice.value);
+        if (wordTooltip) wordTooltip.style.display = 'none';
+      }
+    }
     if (areaName === 'sync' && changes.theme) {
       const newTheme = changes.theme.newValue;
       applyTheme(newTheme);
