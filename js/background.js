@@ -363,6 +363,26 @@ async function runInApiMode(operation) {
 
 // 消息处理
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message.action === 'updateFromGitHub') {
+    if (sender.id !== chrome.runtime.id || sender.url?.split(/[?#]/)[0] !== chrome.runtime.getURL('options.html')) {
+      sendResponse({ status: 'error', message: '请从扩展设置中更新。' });
+      return false;
+    }
+    chrome.runtime.sendNativeMessage('org.vocabmeld.github_updater', { action: 'update' })
+      .then(async result => {
+        if (result.status === 'updated') {
+          await chrome.storage.local.set({ lastGitHubUpdate: result.upstream });
+          sendResponse(result);
+          chrome.runtime.reload();
+        } else {
+          sendResponse(result);
+        }
+      })
+      .catch(error => sendResponse({ status: 'error', message: /native messaging host not found|not specified|forbidden/i.test(error.message)
+        ? '此安装尚未连接更新助手。请按项目 README 的 Windows 更新步骤注册一次。'
+        : '无法完成更新。' + error.message }));
+    return true;
+  }
   if (message.action === 'browserTranslateWords') {
     translateInBrowser(message)
       .then(translations => sendResponse({ success: true, translations }))

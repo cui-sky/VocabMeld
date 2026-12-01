@@ -45,6 +45,12 @@
 2. 开启"开发者模式"
 3. 点击"加载已解压的扩展程序"，选择本项目文件夹
 
+#### Windows 版 Edge 从 GitHub 更新
+
+在 Edge 加载此 Git 工作目录后，从项目根目录运行一次 `node scripts/updater/install.cjs`，为当前 Windows 用户注册更新助手。需要 Node.js 和 Git。
+
+打开扩展「设置 → 更多 → 从 GitHub 更新」。助手会在临时目录中合并 `lzskyline/VocabMeld` 的 `main` 分支，成功后在原目录应用并重新加载，扩展 ID、API 配置和词表沿用原安装。遇到代码冲突会显示文件名并保留当前版本。电脑上刚开发好的功能可直接点「重新加载本机版本」。
+
 #### Safari
 
 1. 在终端执行：`xcrun safari-web-extension-converter <项目文件夹>`

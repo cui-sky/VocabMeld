@@ -2700,6 +2700,27 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // 初始化
   document.getElementById('extensionVersion').textContent = 'v' + chrome.runtime.getManifest().version;
+  const updateButton = document.getElementById('updateFromGitHub');
+  const reloadButton = document.getElementById('reloadLocalExtension');
+  const updateStatus = document.getElementById('extensionUpdateStatus');
+  chrome.storage.local.get('lastGitHubUpdate').then(({ lastGitHubUpdate }) => {
+    if (lastGitHubUpdate && !updateStatus.textContent) updateStatus.textContent = '上次更新到 GitHub 提交 ' + lastGitHubUpdate + '。';
+  });
+  reloadButton.addEventListener('click', () => chrome.runtime.reload());
+  updateButton.addEventListener('click', async () => {
+    updateButton.disabled = reloadButton.disabled = true;
+    updateStatus.textContent = '正在检查 GitHub 更新…';
+    try {
+      const result = await chrome.runtime.sendMessage({ action: 'updateFromGitHub' });
+      if (result?.status === 'current') updateStatus.textContent = '已包含 GitHub 最新改动（' + result.upstream + '）。';
+      else if (result?.status === 'updated') updateStatus.textContent = '已更新，正在重新加载扩展…';
+      else updateStatus.textContent = result?.message || '更新助手没有返回结果，请重试。';
+    } catch (error) {
+      updateStatus.textContent = '更新连接中断。请重新打开设置查看版本。';
+    } finally {
+      updateButton.disabled = reloadButton.disabled = false;
+    }
+  });
   bindEvents();
   loadSettings();
   loadSectionFromHash(); // 从 hash 恢复页面
