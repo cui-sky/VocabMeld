@@ -5,7 +5,7 @@ const net = require('node:net');
 const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 
-const upstream = 'https://github.com/lzskyline/VocabMeld.git';
+const upstream = 'https://github.com/cui-sky/VocabMeld.git';
 const upstreamBranch = 'refs/heads/main';
 
 function run(config, cwd, args, allowed = [0]) {
@@ -20,7 +20,7 @@ function run(config, cwd, args, allowed = [0]) {
   });
   if (result.error || !allowed.includes(result.status)) {
     // Git diagnostics can contain credentials from a user's proxy configuration.
-    if (args.includes('fetch')) throw new Error('无法从 GitHub 获取更新，请检查网络后重试。');
+    if (args.includes('fetch')) throw new Error('无法读取 cui-sky/VocabMeld 的 main 分支，请检查 GitHub 连接和仓库访问权限。');
     throw new Error('Git 未能完成 ' + args[0] + '。请检查工作目录后重试。');
   }
   return { code: result.status, output: result.stdout };
@@ -87,7 +87,7 @@ function integrate(config, incoming) {
   try {
     run(config, repo, ['worktree', 'add', '--quiet', '--detach', stage, head]);
     attached = true;
-    const merge = run(config, stage, ['merge', '--no-commit', '--no-ff', incoming], [0, 1]);
+    const merge = run(config, stage, ['merge', '--no-commit', '--ff', incoming], [0, 1]);
     if (merge.code) {
       const conflicts = run(config, stage, ['diff', '--name-only', '--diff-filter=U', '-z']).output.split('\0').filter(Boolean);
       if (!conflicts.length) throw new Error('Git 合并未完成，当前安装已保留。');
@@ -107,8 +107,11 @@ function integrate(config, incoming) {
       if (!resolved.startsWith(stage + path.sep) || !fs.statSync(resolved, { throwIfNoEntry: false })?.isFile())
         throw new Error('更新中缺少扩展文件，已保留当前版本。');
     }
-    run(config, stage, ['commit', '--quiet', '-m', 'Merge GitHub update ' + incoming.slice(0, 10)]);
-    const candidate = run(config, stage, ['rev-parse', 'HEAD']).output.trim();
+    let candidate = run(config, stage, ['rev-parse', 'HEAD']).output.trim();
+    if (candidate !== incoming) {
+      run(config, stage, ['commit', '--quiet', '-m', 'Merge GitHub update ' + incoming.slice(0, 10)]);
+      candidate = run(config, stage, ['rev-parse', 'HEAD']).output.trim();
+    }
     assertInstallReady(config, head);
     run(config, repo, ['merge', '--ff-only', '--no-overwrite-ignore', candidate]);
     return { status: 'updated', upstream: incoming.slice(0, 7), installed: candidate.slice(0, 7) };
@@ -133,7 +136,7 @@ async function update(config) {
   try {
     // Keep the update source fixed. Neither a web page nor the extension can
     // supply a remote, a shell command, a local path, or a Git revision.
-    const ref = 'refs/vocabmeld-updater/github-main';
+    const ref = 'refs/vocabmeld-updater/cui-sky/main';
     run(config, config.repo, ['-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always',
       'fetch', '--no-tags', '--no-recurse-submodules', '--no-write-fetch-head', upstream, upstreamBranch + ':' + ref]);
     const incoming = run(config, config.repo, ['rev-parse', '--verify', ref + '^{commit}']).output.trim();

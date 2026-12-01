@@ -49,7 +49,7 @@
 
 在 Edge 加载此 Git 工作目录后，从项目根目录运行一次 `node scripts/updater/install.cjs`，为当前 Windows 用户注册更新助手。需要 Node.js 和 Git。
 
-打开扩展「设置 → 更多 → 从 GitHub 更新」。助手会在临时目录中合并 `lzskyline/VocabMeld` 的 `main` 分支，成功后在原目录应用并重新加载，扩展 ID、API 配置和词表沿用原安装。遇到代码冲突会显示文件名并保留当前版本。电脑上刚开发好的功能可直接点「重新加载本机版本」。
+打开扩展「设置 → 更多 → 从 GitHub 更新」。更新源是二开仓库 [cui-sky/VocabMeld](https://github.com/cui-sky/VocabMeld) 的 `main` 分支。助手会在临时目录中验证更新，再应用到原目录并重新加载，沿用原有的扩展 ID、API 配置和词表。遇到代码冲突会显示文件名并保留当前版本。电脑上刚开发好的功能可直接点「重新加载本机版本」。
 
 #### Safari
 

@@ -66,6 +66,18 @@ test('a conflicting upstream edit leaves the active checkout and branch untouche
   assert.equal((git('worktree', 'list', '--porcelain').match(/^worktree /gm) || []).length, 1);
 });
 
+test('a new version published on the fork installs the exact published commit', t => {
+  const { config, git, write } = fixture(t);
+  git('switch', '--quiet', '-c', 'next-release');
+  write('feature.js', 'published update\n');
+  git('add', 'feature.js'); git('commit', '-q', '-m', 'personal release');
+  const published = git('rev-parse', 'HEAD');
+  git('switch', '--quiet', 'custom');
+  assert.equal(integrate(config, published).status, 'updated');
+  assert.equal(git('rev-parse', 'HEAD'), published);
+  assert.equal(git('status', '--porcelain'), '');
+});
+
 test('an uncommitted edit is preserved when an upstream update exists', t => {
   const { config, git, write, incoming } = fixture(t);
   const head = git('rev-parse', 'HEAD');

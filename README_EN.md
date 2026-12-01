@@ -48,7 +48,7 @@
 
 Load the Git checkout in Edge and run `node scripts/updater/install.cjs` once from the project root to register the helper for your Windows user. This requires Node.js and Git.
 
-Choose **设置 → 更多 → 从 GitHub 更新** to merge changes from `lzskyline/VocabMeld` on `main` into the installed branch. Edge reloads the same extension after an update, preserving settings and saved words. Conflicts leave the current installation intact. For edits already on this computer, choose **重新加载本机版本**.
+Choose **设置 → 更多 → 从 GitHub 更新** to update from the `main` branch of [cui-sky/VocabMeld](https://github.com/cui-sky/VocabMeld). Edge reloads the same extension after an update, preserving settings and saved words. Conflicts leave the current installation intact. For edits already on this computer, choose **重新加载本机版本**.
 
 #### Safari
 
