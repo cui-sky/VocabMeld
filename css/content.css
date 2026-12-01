@@ -124,61 +124,6 @@
   background: #334155 !important;
 }
 
-/* 确保样式不被覆盖 - 使用 !important 覆盖页面样式 */
-/* 下划线颜色由 content.js 动态生成以支持配色切换 */
-.vocabmeld-translated {
-  position: relative !important;
-  display: inline !important;
-  cursor: pointer !important;
-  border-radius: 3px !important;
-  font-family: inherit !important;
-  line-height: inherit !important;
-  vertical-align: baseline !important;
-  text-decoration: none !important;
-  border-bottom: 1.5px solid rgba(99, 102, 241, 0.6);
-  margin-left: 0.15em !important;
-  margin-right: 0.15em !important;
-  pointer-events: auto !important;
-}
-
-.vocabmeld-translated .vocabmeld-word {
-  display: inline !important;
-  color: inherit !important;
-  font-weight: inherit !important;
-  font-size: inherit !important;
-  pointer-events: auto !important;
-  visibility: visible !important;
-  opacity: 1 !important;
-}
-
-.vocabmeld-translated .vocabmeld-original {
-  display: inline !important;
-  color: inherit !important;
-  font-size: inherit !important;
-  margin-left: 2px !important;
-  pointer-events: auto !important;
-  visibility: visible !important;
-  opacity: 1 !important;
-}
-
-.vocabmeld-translated-stacked {
-  display: inline-flex !important;
-  flex-direction: column !important;
-  align-items: flex-start !important;
-  vertical-align: middle !important;
-  line-height: 1.2 !important;
-}
-
-.vocabmeld-translated-stacked .vocabmeld-word,
-.vocabmeld-translated-stacked .vocabmeld-original {
-  display: block !important;
-  margin-left: 0 !important;
-}
-
-.vocabmeld-translated-stacked .vocabmeld-original {
-  font-size: 0.8em !important;
-}
-
 .vocabmeld-tooltip {
   position: fixed !important;
   z-index: 2147483647 !important;

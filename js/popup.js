@@ -1,3 +1,5 @@
+import { localPdfUrl, openPdfReader, processTabPage } from './pdf-tabs.mjs';
+
 /**
  * VocabMeld Popup 脚本
  */
@@ -12,6 +14,10 @@ document.addEventListener('DOMContentLoaded', async () => {
   const cacheSize = document.getElementById('cacheSize');
   const hitRate = document.getElementById('hitRate');
   const processBtn = document.getElementById('processBtn');
+  document.getElementById('openPdfBtn').addEventListener('click', async () => {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    await openPdfReader(tab);
+  });
   const settingsBtn = document.getElementById('settingsBtn');
   const themeToggleBtn = document.getElementById('themeToggleBtn');
   const excludeSiteBtn = document.getElementById('excludeSiteBtn');
@@ -131,11 +137,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     chrome.storage.sync.set({ enabled }, () => {
       // 通知内容脚本
       chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-        if (tabs[0]) {
-          chrome.tabs.sendMessage(tabs[0].id, { 
-            action: enabled ? 'processPage' : 'restorePage' 
-          });
-        }
+        const tab = tabs[0];
+        if (!tab || localPdfUrl(tab.url)) return;
+        if (enabled) processTabPage(tab).catch(console.debug);
+        else chrome.tabs.sendMessage(tab.id, { action: 'restorePage' }).catch(console.debug);
       });
     });
   });
@@ -165,12 +170,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     try {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
       if (tab) {
-        chrome.tabs.sendMessage(tab.id, { action: 'processPage' }, (response) => {
-          setTimeout(() => {
-            resetProcessBtn();
-            loadData();
-          }, 1000);
-        });
+        await processTabPage(tab);
+        resetProcessBtn();
+        loadData();
       }
     } catch (e) {
       console.error('Error processing page:', e);
@@ -227,6 +229,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     
     try {
       const url = new URL(tab.url);
+      if (!['http:', 'https:'].includes(url.protocol)) return;
       const hostname = url.hostname;
       const listKey = currentSiteMode === 'all' ? 'excludedSites' : 'allowedSites';
       
@@ -258,6 +261,13 @@ document.addEventListener('DOMContentLoaded', async () => {
     
     try {
       const url = new URL(tab.url);
+      if (!['http:', 'https:'].includes(url.protocol)) {
+        excludeSiteBtn.style.display = 'none';
+        if (localPdfUrl(tab.url) || tab.url.startsWith(chrome.runtime.getURL('pdf.html'))) {
+          siteModeText.textContent = '本地 PDF 阅读';
+        }
+        return;
+      }
       const hostname = url.hostname;
       
       chrome.storage.sync.get(['siteMode', 'excludedSites', 'allowedSites'], (result) => {

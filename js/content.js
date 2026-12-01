@@ -15,8 +15,6 @@
     medium: { maxPerParagraph: 8 },
     high: { maxPerParagraph: 14 }
   };
-  const SKIP_TAGS = ['SCRIPT', 'STYLE', 'NOSCRIPT', 'IFRAME', 'CODE', 'PRE', 'KBD', 'TEXTAREA', 'INPUT', 'SELECT', 'BUTTON'];
-  const SKIP_CLASSES = ['vocabmeld-translated', 'vocabmeld-tooltip', 'hljs', 'code', 'syntax'];
   const DEFAULT_CACHE_MAX_SIZE = 2000;
 
   // 内置主题配置（可被用户自定义覆盖）
@@ -66,12 +64,10 @@
   // ============ 状态管理 ============
   let config = null;
   let isProcessing = false;
-  let processedFingerprints = new Set();
   let wordCache = new Map();
   let tooltip = null;
   let selectionPopup = null;
   let intersectionObserver = null;
-  let pendingContainers = new Set(); // 待处理的可见容器
   let tooltipHideTimeout = null; // tooltip 延迟隐藏计时器
   let currentTooltipElement = null; // 当前显示 tooltip 的元素
 
@@ -109,26 +105,6 @@
     return { min: minLevel, max: minLevel };
   }
 
-  function generateFingerprint(text, path = '') {
-    const content = text.slice(0, 100).trim();
-    let hash = 0;
-    const str = content + path;
-    for (let i = 0; i < str.length; i++) {
-      const char = str.charCodeAt(i);
-      hash = ((hash << 5) - hash) + char;
-      hash = hash & hash;
-    }
-    return hash.toString(36);
-  }
-
-  function debounce(func, wait) {
-    let timeout;
-    return (...args) => {
-      clearTimeout(timeout);
-      timeout = setTimeout(() => func.apply(this, args), wait);
-    };
-  }
-
   function detectLanguage(text) {
     const chineseRegex = /[\u4e00-\u9fff]/g;
     const japaneseRegex = /[\u3040-\u309f\u30a0-\u30ff]/g;
@@ -163,42 +139,7 @@
   }
 
   function isCodeText(text) {
-    const codePatterns = [
-      /^(const|let|var|function|class|import|export|return|if|else|for|while)\s/,
-      /[{}();]\s*$/,
-      /^\s*(\/\/|\/\*|\*|#)/,
-      /\w+\.\w+\(/,
-      /console\./,
-      /https?:\/\//
-    ];
-    return codePatterns.some(pattern => pattern.test(text.trim()));
-  }
-
-  // 重建文本，只保留指定的词汇（用于发送给 AI）
-  function reconstructTextWithWords(text, targetWords) {
-    const targetWordSet = new Set(targetWords.map(w => w.toLowerCase()));
-    const lowerText = text.toLowerCase();
-    const sentences = text.split(/[.!?]+/).filter(s => s.trim().length > 0);
-
-    const relevantSentences = sentences.filter(sentence => {
-      const lowerSentence = sentence.toLowerCase();
-      // 检查英文单词
-      const words = sentence.match(/\b[a-zA-Z]{5,}\b/g) || [];
-      const hasEnglishMatch = words.some(word => targetWordSet.has(word.toLowerCase()));
-      
-      // 检查中文短语（直接检查是否包含目标词汇）
-      const hasChineseMatch = Array.from(targetWordSet).some(word => {
-        // 只检查中文词汇
-        if (/[\u4e00-\u9fff]/.test(word)) {
-          return lowerSentence.includes(word);
-        }
-        return false;
-      });
-      
-      return hasEnglishMatch || hasChineseMatch;
-    });
-
-    return relevantSentences.join('. ').trim() + (relevantSentences.length > 0 ? '.' : '');
+    return /^(?:(?:const|let|var|import|export)\s+\S+.*(?:[=;]|from\s)|(?:function|class)\s+\w+.*[{(]|(?:if|for|while)\s*\(|console\.\w+\(|https?:\/\/\S+$|\/\/|\/\*)/.test(text.trim());
   }
 
   // ============ 发音能力 ============
@@ -326,6 +267,18 @@
     });
   }
 
+  // 页面和评论组件共用样式表，切换配色时只更新一次。
+  const wordStyles = new CSSStyleSheet();
+  const styledShadowRoots = new WeakSet();
+
+  function ensureShadowWordStyles(element) {
+    const root = element.getRootNode();
+    if (!(root instanceof ShadowRoot) || styledShadowRoots.has(root)) return;
+    root.adoptedStyleSheets = [...root.adoptedStyleSheets, wordStyles];
+    setupWordHover(root);
+    styledShadowRoots.add(root);
+  }
+
   // 应用颜色主题
   function applyColorTheme(themeId, customTheme) {
     const theme = themeId === 'custom' && customTheme ? customTheme : BUILT_IN_THEMES[themeId] || BUILT_IN_THEMES.default;
@@ -360,7 +313,59 @@
     const wordColorStyle = theme.wordColor ? `color: ${theme.wordColor} !important;` : '';
     const originalColorStyle = theme.originalColor ? `color: ${theme.originalColor} !important;` : '';
     
-    styleEl.textContent = `
+    wordStyles.replaceSync(`
+      .vocabmeld-translated {
+        position: relative !important;
+        display: inline !important;
+        cursor: pointer !important;
+        border-radius: 3px !important;
+        font-family: inherit !important;
+        line-height: inherit !important;
+        vertical-align: baseline !important;
+        text-decoration: none !important;
+        border-bottom: 1.5px solid rgba(99, 102, 241, 0.6);
+        margin-left: 0.15em !important;
+        margin-right: 0.15em !important;
+        pointer-events: auto !important;
+      }
+
+      .vocabmeld-translated .vocabmeld-word {
+        display: inline !important;
+        color: inherit !important;
+        font-weight: inherit !important;
+        font-size: inherit !important;
+        pointer-events: auto !important;
+        visibility: visible !important;
+        opacity: 1 !important;
+      }
+
+      .vocabmeld-translated .vocabmeld-original {
+        display: inline !important;
+        color: inherit !important;
+        font-size: inherit !important;
+        margin-left: 2px !important;
+        pointer-events: auto !important;
+        visibility: visible !important;
+        opacity: 1 !important;
+      }
+
+      .vocabmeld-translated-stacked {
+        display: inline-flex !important;
+        flex-direction: column !important;
+        align-items: flex-start !important;
+        vertical-align: middle !important;
+        line-height: 1.2 !important;
+      }
+
+      .vocabmeld-translated-stacked .vocabmeld-word,
+      .vocabmeld-translated-stacked .vocabmeld-original {
+        display: block !important;
+        margin-left: 0 !important;
+      }
+
+      .vocabmeld-translated-stacked .vocabmeld-original {
+        font-size: 0.8em !important;
+      }
       .vocabmeld-translated {
         border-bottom: ${underlineWidth} ${underlineStyle} ${theme.underline} !important;
         text-decoration: none !important;
@@ -370,6 +375,11 @@
       }
       ${wordColorStyle ? `.vocabmeld-translated .vocabmeld-word { ${wordColorStyle} }` : ''}
       ${originalColorStyle ? `.vocabmeld-translated .vocabmeld-original { ${originalColorStyle} }` : ''}
+    `);
+    if (!document.adoptedStyleSheets.includes(wordStyles)) {
+      document.adoptedStyleSheets = [...document.adoptedStyleSheets, wordStyles];
+    }
+    styleEl.textContent = `
       .vocabmeld-tooltip .vocabmeld-tooltip-word {
         color: ${theme.tooltipWord} !important;
       }
@@ -417,15 +427,7 @@
   }
 
   async function saveWordCache() {
-    // 使用 Map 确保 key 唯一（Map 本身不会有重复 key）
-    const data = [];
-    const seenKeys = new Set();
-    for (const [key, value] of wordCache) {
-      if (!seenKeys.has(key)) {
-        seenKeys.add(key);
-        data.push({ key, ...value });
-      }
-    }
+    const data = Array.from(wordCache, ([key, value]) => ({ key, ...value }));
     return new Promise((resolve, reject) => {
       chrome.storage.local.set({ vocabmeld_word_cache: data }, () => {
         if (chrome.runtime.lastError) {
@@ -546,123 +548,141 @@
   }
 
   // ============ DOM 处理 ============
-  function shouldSkipNode(node, skipStyleCheck = false) {
-    if (!node) return true;
-    if (node.nodeType !== Node.ELEMENT_NODE && node.nodeType !== Node.TEXT_NODE) return true;
-    if (node.nodeType === Node.TEXT_NODE) return shouldSkipNode(node.parentElement, skipStyleCheck);
+  // These selectors identify editable controls, code and our own UI at any depth.
+  // In particular, offsetParent is null for many visible shadow/positioned elements.
+  const EXCLUDED_TEXT = [
+    'script', 'style', 'noscript', 'iframe', 'template', 'pre', 'code', 'kbd',
+    'svg', 'math', 'rich-textarea', 'textarea', 'input', 'select', 'button', '[role="button"]',
+    '[role="textbox"]', '[contenteditable]:not([contenteditable="false"])',
+    '[hidden]', '[inert]', '[aria-hidden="true"]', '[data-vocabmeld-ui]',
+    '.cdk-visually-hidden', '.hljs', '.code', '.syntax', '.katex', 'mjx-container', '.monaco-editor', '.cm-editor',
+    '.vocabmeld-translated', '.vocabmeld-tooltip', '.vocabmeld-selection-popup', '.vocabmeld-toast'
+  ].join(',');
+  const TEXT_BLOCK = 'p,div,article,section,li,td,th,h1,h2,h3,h4,h5,h6,blockquote,figcaption,dt,dd,#contents,.reply-content,.query-text-line,user-query-content';
+  const MESSAGE_CONTENT = [
+    '[data-message-author-role]', '[data-testid="user-message"]', '[data-is-streaming]',
+    'message-content', 'user-query', 'user-query-content', '.query-text-line',
+    '.markdown-main-panel', '.conversation-item', '.ds-markdown', '.font-claude-response',
+    '[data-message-id]', '.chat-message', '.message-content', 'model-response',
+    '[role="log"]', '.ds-message', 'bili-rich-text', '.reply-content', '.sub-reply-content',
+    '.root-reply .reply-text', '.reply-item .reply-text'
+  ].join(',');
 
-    const element = node;
-    if (SKIP_TAGS.includes(element.tagName)) return true;
-    const classList = element.className?.toString() || '';
-    if (SKIP_CLASSES.some(cls => classList.includes(cls))) return true;
-
-    // 使用更轻量的可见性检测，避免频繁触发 getComputedStyle
-    if (!skipStyleCheck) {
-      // 使用 offsetParent 快速检测是否隐藏（display: none 的元素 offsetParent 为 null）
-      // 注意：position: fixed 元素的 offsetParent 也是 null，但这些通常不需要处理
-      if (element.offsetParent === null && element.tagName !== 'BODY' && element.tagName !== 'HTML') {
-        // 排除 position: fixed 的情况
-        const position = element.style.position;
-        if (position !== 'fixed' && position !== 'sticky') {
-          return true;
-        }
-      }
+  function isExcludedTextTree(node) {
+    let element = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement || node.getRootNode().host;
+    while (element) {
+      if (element.closest(EXCLUDED_TEXT)) return true;
+      element = element.getRootNode().host;
     }
-
-    if (element.isContentEditable) return true;
-    if (element.hasAttribute('data-vocabmeld-processed')) return true;
-
     return false;
   }
 
-  function getElementPath(element) {
-    const parts = [];
-    let current = element;
-    while (current && current !== document.body) {
-      let selector = current.tagName?.toLowerCase() || '';
-      if (current.id) selector += `#${current.id}`;
-      parts.unshift(selector);
-      current = current.parentElement;
+  function minimumTextLength(element) {
+    while (element) {
+      if (element.closest(MESSAGE_CONTENT)) return 2;
+      element = element.getRootNode().host;
     }
-    return parts.join('>');
+    return 20;
   }
 
-  function findTextContainers(root) {
-    const containers = [];
-    const blockTags = ['P', 'DIV', 'ARTICLE', 'SECTION', 'LI', 'TD', 'TH', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'SPAN', 'BLOCKQUOTE'];
-    const semanticTextTags = new Set(['P', 'LI', 'TD', 'TH', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'BLOCKQUOTE']);
-    
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT, {
-      acceptNode: (node) => {
-        if (shouldSkipNode(node)) return NodeFilter.FILTER_REJECT;
-        if (blockTags.includes(node.tagName)) return NodeFilter.FILTER_ACCEPT;
-        return NodeFilter.FILTER_SKIP;
-      }
-    });
+  // Inline Markdown, links and emphasis belong to the surrounding block. At a
+  // shadow boundary there may only be inline elements, without a block at all.
+  function getMutationContainer(node) {
+    const element = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+    if (!element) return node.getRootNode().host || null;
+    if (element === document.body || element === document.documentElement) return null;
+    return element.closest(TEXT_BLOCK) || element;
+  }
 
-    let node;
-    while (node = walker.nextNode()) {
-      const directTextLength = Array.from(node.childNodes)
-        .filter(child => child.nodeType === Node.TEXT_NODE)
-        .reduce((length, child) => length + child.textContent.trim().length, 0);
-      const hasSemanticText = semanticTextTags.has(node.tagName) && node.textContent.trim().length > 20;
-      if (directTextLength > 10 || hasSemanticText) containers.push(node);
+  function walkPageContent(root, onText, onShadowRoot, onPendingHost) {
+    if (isExcludedTextTree(root)) return;
+    function walkTree(treeRoot) {
+      function visitHost(element) {
+        if (element.shadowRoot) {
+          onShadowRoot?.(element.shadowRoot);
+          walkTree(element.shadowRoot);
+        } else if (element.localName.startsWith('bili-')) {
+          onPendingHost?.(element);
+        }
+      }
+      if (treeRoot.nodeType === Node.ELEMENT_NODE) visitHost(treeRoot);
+      const walker = document.createTreeWalker(treeRoot, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+        acceptNode(node) {
+          if (node.nodeType === Node.ELEMENT_NODE && node.matches(EXCLUDED_TEXT)) return NodeFilter.FILTER_REJECT;
+          return NodeFilter.FILTER_ACCEPT;
+        }
+      });
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (node.nodeType === Node.ELEMENT_NODE) visitHost(node);
+        else if (node.data.trim()) onText(node);
+      }
+    }
+    walkTree(root);
+  }
+
+  function findTextContainers(root, onShadowRoot, onPendingHost) {
+    const lengths = new Map();
+    walkPageContent(root, node => {
+      const container = getMutationContainer(node);
+      if (container) lengths.set(container, (lengths.get(container) || 0) + node.data.length);
+    }, onShadowRoot, onPendingHost);
+    const containers = [];
+    for (const [element, length] of lengths) {
+      const belongsToChangedAncestor = element !== root && element.contains(root);
+      if (belongsToChangedAncestor || length >= 20 || length >= minimumTextLength(element)) containers.push(element);
     }
     return containers;
   }
 
-  function getTextContent(element) {
-    const texts = [];
-    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT, {
-      acceptNode: (node) => {
-        if (shouldSkipNode(node.parentElement)) return NodeFilter.FILTER_REJECT;
-        const text = node.textContent.trim();
-        if (text.length > 0 && !isCodeText(text)) return NodeFilter.FILTER_ACCEPT;
-        return NodeFilter.FILTER_REJECT;
+  // Manual actions (restore, retranslate) must also reach previously translated
+  // words inside otherwise hidden or no longer eligible components.
+  function queryPageElements(selector) {
+    const result = [];
+    function visit(root) {
+      for (const el of root.querySelectorAll(selector)) result.push(el);
+      for (const el of root.querySelectorAll('*')) {
+        if (el.shadowRoot) visit(el.shadowRoot);
       }
-    });
-
-    let node;
-    while (node = walker.nextNode()) texts.push(node.textContent);
-    return texts.join(' ').replace(/\s+/g, ' ').trim();
+    }
+    visit(document);
+    return result;
   }
 
-  const MAX_SEGMENTS_PER_BATCH = 20; // 每批最多处理的段落数
+  function hasTextLayout(element) {
+    if (!element.checkVisibility || element.checkVisibility({ visibilityProperty: true })) return true;
+    // display:contents has no box of its own, but its children can be visible.
+    return getComputedStyle(element).display === 'contents';
+  }
 
-  function getPageSegments(viewportOnly = false, margin = 500) {
-    const segments = [];
-    let viewportTop = 0, viewportBottom = Infinity;
-    
-    if (viewportOnly) {
-      viewportTop = window.scrollY - margin;
-      viewportBottom = window.scrollY + window.innerHeight + margin;
-    }
-
-    const containers = findTextContainers(document.body);
-
-    for (const container of containers) {
-      // 已达到批次上限，停止添加
-      if (segments.length >= MAX_SEGMENTS_PER_BATCH) break;
-
-      if (viewportOnly) {
-        const rect = container.getBoundingClientRect();
-        const elementTop = rect.top + window.scrollY;
-        const elementBottom = rect.bottom + window.scrollY;
-        if (elementBottom < viewportTop || elementTop > viewportBottom) continue;
+  function walkContainerText(element, onText, onOriginal = null) {
+    if (isExcludedTextTree(element) || !hasTextLayout(element)) return;
+    // Text can also sit directly in a shadow root, without a containing tag.
+    // Its host supplies the layout box observed by IntersectionObserver.
+    if (element.shadowRoot) {
+      for (const child of element.shadowRoot.childNodes) {
+        if (child.nodeType === Node.TEXT_NODE) onText(child);
+        else if (child.classList?.contains('vocabmeld-translated')) onOriginal?.(child.dataset.original || '');
       }
-
-      const text = getTextContent(container);
-      if (!text || text.length < 50) continue;
-      if (isCodeText(text)) continue;
-
-      const path = getElementPath(container);
-      const fingerprint = generateFingerprint(text, path);
-      if (processedFingerprints.has(fingerprint)) continue;
-
-      segments.push({ element: container, text: text.slice(0, 2000), fingerprint, path });
     }
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        if (node.nodeType === Node.TEXT_NODE) return NodeFilter.FILTER_ACCEPT;
+        if (node.classList.contains('vocabmeld-translated')) {
+          onOriginal?.(node.dataset.original || '');
+          return NodeFilter.FILTER_REJECT;
+        }
+        if (node.matches(EXCLUDED_TEXT) || node.matches(TEXT_BLOCK) || !hasTextLayout(node)) return NodeFilter.FILTER_REJECT;
+        if (node.tagName === 'BR') onOriginal?.(' ');
+        return NodeFilter.FILTER_SKIP;
+      }
+    });
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) onText(node);
+  }
 
-    return segments;
+  function getTextContent(element) {
+    const parts = [];
+    walkContainerText(element, node => parts.push(node.data), original => parts.push(original));
+    return parts.join('').replace(/\s+/g, ' ').trim();
   }
 
   // ============ 文本替换 ============
@@ -711,116 +731,135 @@
   function applyReplacements(element, replacements, allOccurrences = false) {
     if (!element || !replacements?.length) return 0;
 
+    // Collect once. Replacing right to left preserves offsets in the original
+    // text node, even if another match splits the node.
+    const textNodes = [];
+    walkContainerText(element, node => { if (node.data.trim()) textNodes.push(node); });
+    const byNode = new Map();
+    const sorted = [...replacements].sort((a, b) => (b.position || 0) - (a.position || 0));
+    for (const replacement of sorted) {
+      if (!replacement.original) continue;
+      const pattern = targetWordPattern(replacement.original, 'giu');
+      let found = false;
+      for (const node of textNodes) {
+        for (const match of node.data.matchAll(pattern)) {
+          const start = match.index + (match[1]?.length || 0);
+          const end = start + replacement.original.length;
+          const matches = byNode.get(node) || [];
+          if (matches.some(other => other.start < end && start < other.end)) continue;
+          matches.push({ start, end, replacement });
+          byNode.set(node, matches);
+          found = true;
+          if (!allOccurrences) break;
+        }
+        if (found && !allOccurrences) break;
+      }
+    }
+    if (!byNode.size) return 0;
     let count = 0;
-    
-    // 获取文本节点的辅助函数（每次调用都重新获取，确保节点引用有效）
-    function getTextNodes() {
-      const nodes = [];
-      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT, {
-        acceptNode: (node) => {
-          const parent = node.parentElement;
-          if (!parent) return NodeFilter.FILTER_REJECT;
-          
-          // 跳过已翻译的元素
-          if (parent.closest('.vocabmeld-translated')) {
-            return NodeFilter.FILTER_REJECT;
-          }
-          
-          // 跳过不应该处理的节点类型
-          if (SKIP_TAGS.includes(parent.tagName)) return NodeFilter.FILTER_REJECT;
-          
-          // 跳过代码相关的类
-          const classList = parent.className?.toString() || '';
-          if (SKIP_CLASSES.some(cls => classList.includes(cls) && cls !== 'vocabmeld-translated')) {
-            return NodeFilter.FILTER_REJECT;
-          }
-          
-          // 跳过隐藏元素（使用 offsetParent 快速检测）
-          if (parent.offsetParent === null && parent.tagName !== 'BODY' && parent.tagName !== 'HTML') {
-            const position = parent.style.position;
-            if (position !== 'fixed' && position !== 'sticky') {
-              return NodeFilter.FILTER_REJECT;
-            }
-          }
-          
-          // 跳过可编辑元素
-          if (parent.isContentEditable) return NodeFilter.FILTER_REJECT;
-          
-          const text = node.textContent.trim();
-          if (text.length === 0) return NodeFilter.FILTER_REJECT;
-          
-          return NodeFilter.FILTER_ACCEPT;
+    for (const [node, matches] of byNode) {
+      withPageDomWrites(node, () => {
+        if (node.getRootNode().host) ensureShadowWordStyles(node);
+        for (const { start, end, replacement } of matches.sort((a, b) => b.start - a.start)) {
+          const original = node.data.slice(start, end);
+          const wrapper = createReplacementElement(original, replacement.translation, replacement.phonetic, replacement.difficulty);
+          const before = node.data;
+          const range = document.createRange();
+          range.setStart(node, start);
+          range.setEnd(node, end);
+          range.deleteContents();
+          range.insertNode(wrapper);
+          trackSplit(node, wrapper, before);
+          count++;
         }
       });
-      
-      let node;
-      while (node = walker.nextNode()) {
-        nodes.push(node);
-      }
-      return nodes;
     }
-
-    // 按位置从后往前排序，避免位置偏移问题
-    const sortedReplacements = [...replacements].sort((a, b) => (b.position || 0) - (a.position || 0));
-
-    for (const replacement of sortedReplacements) {
-      const { original, translation, phonetic, difficulty } = replacement;
-      if (!original) continue;
-      const lowerOriginal = original.toLowerCase();
-
-      let replaced;
-      do {
-        replaced = false;
-        // 每次替换后重新获取文本节点，因为DOM结构已改变
-        const textNodes = getTextNodes();
-
-        for (const textNode of textNodes) {
-          if (!textNode.parentElement || !element.contains(textNode)) {
-            continue;
-          }
-
-          const text = textNode.textContent;
-          if (!text.toLowerCase().includes(lowerOriginal)) continue;
-
-          const match = targetWordPattern(original).exec(text);
-          if (!match) continue;
-          const startIndex = match.index + (match[1]?.length || 0);
-
-          try {
-            const range = document.createRange();
-            range.setStart(textNode, startIndex);
-            range.setEnd(textNode, startIndex + original.length);
-
-            const rangeContent = range.toString();
-            if (rangeContent.toLowerCase() !== lowerOriginal) continue;
-
-            const wrapper = createReplacementElement(original, translation, phonetic, difficulty);
-            range.deleteContents();
-            range.insertNode(wrapper);
-            count++;
-            replaced = true;
-            break;
-          } catch (e) {
-            console.error('[VocabMeld] Replacement error:', e, original);
-          }
-        }
-      } while (allOccurrences && replaced);
-    }
-
-    if (count > 0) element.setAttribute('data-vocabmeld-processed', 'true');
+    if (count) element.setAttribute('data-vocabmeld-processed', 'true');
     return count;
   }
 
+  // The framework may retain the original Text node after a Range split. If
+  // Gemini writes a new answer to that node, remove our old suffix and labels.
+  const splitTextGroups = new WeakMap();
+
+  function trackSplit(node, wrapper, source) {
+    const group = splitTextGroups.get(node) || { anchor: node, parent: node.parentNode, pieces: new Set(), source };
+    splitTextGroups.set(node, group);
+    for (const piece of [wrapper, wrapper.nextSibling]) {
+      group.pieces.add(piece);
+      splitTextGroups.set(piece, group);
+    }
+    group.prefix = group.anchor.data;
+  }
+
+  function forgetPiece(group, piece) {
+    group.pieces.delete(piece);
+    splitTextGroups.delete(piece);
+  }
+
+  function repairRewrittenText(record) {
+    const nodes = record.type === 'characterData' ? [record.target] : record.removedNodes;
+    for (const node of nodes) {
+      const group = splitTextGroups.get(node);
+      if (!group) continue;
+      if (node !== group.anchor) {
+        if (node.parentNode !== group.parent) forgetPiece(group, node);
+        continue;
+      }
+      if (record.type === 'childList' && node.parentNode === group.parent) continue;
+      splitTextGroups.delete(node);
+      withPageDomWrites(group.parent, () => {
+        // A data assignment and appendData produce the same mutation record.
+        // Recognize a complete rewrite first. A short token appended after our
+        // retained prefix belongs at the end of a streaming message. For an
+        // ambiguous prefix edit, preserve the site's supplied value verbatim.
+        const value = node.data;
+        if (record.type === 'characterData' && value.startsWith(group.prefix) &&
+            !value.startsWith(group.source) && !group.source.startsWith(value)) {
+          const token = value.slice(group.prefix.length);
+          const owner = group.parent.nodeType === Node.ELEMENT_NODE ? group.parent : group.parent.host;
+          if (/^[\s，。！？、]/u.test(token) && owner && minimumTextLength(owner) === 2) {
+            node.data = group.source + token;
+          }
+        }
+        for (const piece of group.pieces) {
+          if (piece.parentNode === group.parent) piece.remove();
+          forgetPiece(group, piece);
+        }
+      });
+    }
+  }
+
   function restoreOriginal(element) {
-    if (!element.classList?.contains('vocabmeld-translated')) return;
-    const original = element.getAttribute('data-original');
-    const textNode = document.createTextNode(original);
-    element.parentNode.replaceChild(textNode, element);
+    if (!element.classList?.contains('vocabmeld-translated') || !element.parentNode) return;
+    withPageDomWrites(element, () => {
+      if (!element.parentNode) return;
+      const text = document.createTextNode(element.getAttribute('data-original'));
+      const group = splitTextGroups.get(element);
+      element.replaceWith(text);
+      if (!group) return;
+      forgetPiece(group, element);
+      group.pieces.add(text);
+      splitTextGroups.set(text, group);
+
+      // Restore adjacent fragments to the original Text object, preserving the
+      // host's reference when a word is learned or the extension is disabled.
+      const previous = text.previousSibling;
+      const left = previous?.nodeType === Node.TEXT_NODE && splitTextGroups.get(previous) === group ? previous : text;
+      while (left.nextSibling?.nodeType === Node.TEXT_NODE && splitTextGroups.get(left.nextSibling) === group) {
+        const right = left.nextSibling;
+        left.appendData(right.data);
+        right.remove();
+        forgetPiece(group, right);
+      }
+      group.prefix = group.anchor.data;
+      if (!group.pieces.size) splitTextGroups.delete(group.anchor);
+    });
   }
 
   // 恢复页面上所有相同单词的原文
   function restoreAllSameWord(originalWord) {
-    document.querySelectorAll('.vocabmeld-translated').forEach(el => {
+    queryPageElements('.vocabmeld-translated').forEach(el => {
       if (el.getAttribute('data-original')?.toLowerCase() === originalWord.toLowerCase()) {
         restoreOriginal(el);
       }
@@ -828,24 +867,20 @@
   }
 
   function restoreAll() {
-    document.querySelectorAll('.vocabmeld-translated').forEach(restoreOriginal);
-    document.querySelectorAll('[data-vocabmeld-processed]').forEach(el => el.removeAttribute('data-vocabmeld-processed'));
-    document.querySelectorAll('[data-vocabmeld-loading]').forEach(el => el.removeAttribute('data-vocabmeld-loading'));
-    document.querySelectorAll('[data-vocabmeld-processing]').forEach(el => el.removeAttribute('data-vocabmeld-processing'));
-    document.querySelectorAll('[data-vocabmeld-observing]').forEach(el => el.removeAttribute('data-vocabmeld-observing'));
-    processedFingerprints.clear();
-    pendingContainers.clear();
+    queryPageElements('.vocabmeld-translated').forEach(restoreOriginal);
+    stopPageProcessing();
+    const marks = ['data-vocabmeld-processed', 'data-vocabmeld-observing', 'data-vocabmeld-loading', 'data-vocabmeld-processing'];
+    for (const el of queryPageElements(marks.map(mark => '[' + mark + ']').join(','))) {
+      for (const mark of marks) el.removeAttribute(mark);
+    }
   }
 
   // ============ API 调用 ============
-  async function translateText(text) {
+  const STOP_WORDS = new Set(['the', 'a', 'an', 'is', 'are', 'was', 'were', 'be', 'been', 'being', 'have', 'has', 'had', 'do', 'does', 'did', 'will', 'would', 'could', 'should', 'may', 'might', 'must', 'shall', 'can', 'need', 'dare', 'ought', 'used', 'to', 'of', 'in', 'for', 'on', 'with', 'at', 'by', 'from', 'as', 'into', 'through', 'during', 'before', 'after', 'above', 'below', 'between', 'under', 'again', 'further', 'then', 'once', 'here', 'there', 'when', 'where', 'why', 'how', 'all', 'each', 'few', 'more', 'most', 'other', 'some', 'such', 'no', 'nor', 'not', 'only', 'own', 'same', 'so', 'than', 'too', 'very', 'just', 'and', 'but', 'if', 'or', 'because', 'until', 'while', 'this', 'that', 'these', 'those', 'what', 'which', 'who', 'whom', 'i', 'you', 'he', 'she', 'it', 'we', 'they', 'me', 'him', 'her', 'us', 'them', 'my', 'your', 'his', 'its', 'our', 'their']);
+
+  async function translateText(text, includeShortWords = false) {
     if (!config.apiEndpoint) {
       throw new Error('API 未配置');
-    }
-
-    // 确保缓存已加载
-    if (wordCache.size === 0) {
-      await loadWordCache();
     }
 
     const detectedLang = detectLanguage(text);
@@ -866,77 +901,37 @@
     const targetLang = isNative ? config.targetLanguage : config.nativeLanguage;
     const maxReplacements = INTENSITY_CONFIG[config.intensity]?.maxPerParagraph || 8;
 
-    // 检查缓存 - 只检查有意义的词汇（排除常见停用词）
-    const stopWords = new Set(['the', 'a', 'an', 'is', 'are', 'was', 'were', 'be', 'been', 'being', 'have', 'has', 'had', 'do', 'does', 'did', 'will', 'would', 'could', 'should', 'may', 'might', 'must', 'shall', 'can', 'need', 'dare', 'ought', 'used', 'to', 'of', 'in', 'for', 'on', 'with', 'at', 'by', 'from', 'as', 'into', 'through', 'during', 'before', 'after', 'above', 'below', 'between', 'under', 'again', 'further', 'then', 'once', 'here', 'there', 'when', 'where', 'why', 'how', 'all', 'each', 'few', 'more', 'most', 'other', 'some', 'such', 'no', 'nor', 'not', 'only', 'own', 'same', 'so', 'than', 'too', 'very', 'just', 'and', 'but', 'if', 'or', 'because', 'until', 'while', 'this', 'that', 'these', 'those', 'what', 'which', 'who', 'whom', 'i', 'you', 'he', 'she', 'it', 'we', 'they', 'me', 'him', 'her', 'us', 'them', 'my', 'your', 'his', 'its', 'our', 'their']);
+    const minimumWordLength = includeShortWords ? 2 : 5;
+    const words = (text.match(/\b[a-zA-Z]+\b/g) || []).filter(word =>
+      word.length >= minimumWordLength && (includeShortWords || !STOP_WORDS.has(word.toLowerCase()))
+    );
     
-    const words = (text.match(/\b[a-zA-Z]{5,}\b/g) || []).filter(w => !stopWords.has(w.toLowerCase()));
-    
-    // 对于中文，提取有意义的短语（2-4个字符）
-    // 注意：这里只提取用于缓存检查，实际翻译由AI决定返回哪些词汇
-    // 提取2-4个字符的短语（避免提取过多无意义的片段）
-    const chinesePhrases = [];
-    const chineseText = text.match(/[\u4e00-\u9fff]+/g) || [];
-    
-    // 从中文文本中提取2-4个字符的短语（滑动窗口，步长为1）
-    for (const phrase of chineseText) {
-      if (phrase.length >= 2) {
-        // 提取2-4个字符的短语
-        for (let len = 2; len <= Math.min(4, phrase.length); len++) {
-          for (let i = 0; i <= phrase.length - len; i++) {
-            const subPhrase = phrase.substring(i, i + len);
-            chinesePhrases.push(subPhrase);
-          }
-        }
-      }
-    }
-    
-    const allWords = [...new Set([...words, ...chinesePhrases])];
-
-    const cached = [];
-    const uncached = [];
-    const cachedWordsSet = new Set(); // 用于去重
-
-    for (const word of allWords) {
-      const key = `${word.toLowerCase()}:${sourceLang}:${targetLang}`;
-      if (wordCache.has(key)) {
-        const lowerWord = word.toLowerCase();
-        if (!cachedWordsSet.has(lowerWord)) {
-          cached.push({ word, ...wordCache.get(key) });
-          cachedWordsSet.add(lowerWord);
-        }
-      } else {
-        uncached.push(word);
-      }
-    }
-    
-    // 额外检查：检查文本中是否包含已缓存的词汇（用于处理AI返回的词汇与提取不一致的情况）
-    // 只检查中文词汇，因为英文词汇已经通过上面的逻辑检查了
     const lowerText = text.toLowerCase();
-    for (const [key, value] of wordCache) {
-      const [cachedWord, cachedSourceLang, cachedTargetLang] = key.split(':');
-      // 只检查相同语言对的缓存，且只检查中文词汇（2个字符以上）
-      if (cachedSourceLang === sourceLang && 
-          cachedTargetLang === targetLang && 
-          /[\u4e00-\u9fff]/.test(cachedWord) && 
-          cachedWord.length >= 2) {
-        const lowerCachedWord = cachedWord.toLowerCase();
-        // 检查是否已经在cached列表中
-        if (!cachedWordsSet.has(lowerCachedWord)) {
-          // 检查文本中是否包含这个词汇（不区分大小写）
-          if (lowerText.includes(lowerCachedWord)) {
-            // 找到词汇在文本中的位置
-            const idx = text.toLowerCase().indexOf(lowerCachedWord);
-            if (idx >= 0) {
-              cached.push({ 
-                word: text.substring(idx, idx + cachedWord.length), 
-                ...value 
-              });
-              cachedWordsSet.add(lowerCachedWord);
-            }
-          }
+    const cached = [];
+    let needsTranslation = false;
+    for (const word of new Set(words.map(w => w.toLowerCase()))) {
+      const hit = wordCache.get(`${word}:${sourceLang}:${targetLang}`);
+      if (hit) cached.push({ word, ...hit });
+      else needsTranslation = true;
+    }
+
+    // 汉字不靠空格分词，直接查已缓存的词，不展开整段文本的所有二至四字组合。
+    const hanRuns = text.match(/[\p{Script=Han}]+/gu) || [];
+    if (hanRuns.length) {
+      const suffix = `:${sourceLang}:${targetLang}`;
+      const matches = new Set();
+      for (const [key, value] of wordCache) {
+        if (!key.endsWith(suffix)) continue;
+        const word = key.slice(0, -suffix.length);
+        if (word.length >= 2 && /\p{Script=Han}/u.test(word) && lowerText.includes(word)) {
+          cached.push({ word, ...value });
+          matches.add(word);
         }
       }
+      needsTranslation ||= hanRuns.some(run => run.length >= 2 && !matches.has(run));
     }
+    // 日文假名、韩文等也可以直接交给模型。
+    needsTranslation ||= /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(text);
 
     // 获取已学会单词列表
     const learnedWordsSet = new Set((config.learnedWords || []).map(w => w.original.toLowerCase()));
@@ -967,22 +962,13 @@
       updateStats({ cacheHits: immediateResults.length, cacheMisses: 0 });
     }
 
-    // 如果没有未缓存的词汇，直接返回缓存结果
-    if (uncached.length === 0) {
+    if (!needsTranslation) {
       return { immediate: immediateResults, async: null };
     }
 
-    // 构建只包含未缓存词汇的文本用于发送给 AI
-    const filteredText = reconstructTextWithWords(text, uncached);
-
-    // 判断是否需要限制异步替换数量
+    // 保留短回复、标点及所在段落，让模型按上下文选词。
+    const filteredText = text;
     const cacheSatisfied = immediateResults.length >= maxReplacements;
-    const textTooShort = filteredText.trim().length < 50;
-    
-    // 如果文本太短，不需要调用API
-    if (textTooShort) {
-      return { immediate: immediateResults, async: null };
-    }
 
     // 计算还需要翻译的词汇数量
     const remainingSlots = maxReplacements - immediateResults.length;
@@ -1073,17 +1059,21 @@ ${filteredText}
         }
 
         // 先缓存所有词汇（包括所有难度级别），供不同难度设置的用户使用
-        // 过滤掉2字以下的中文词汇和小于5个字符的英文单词（避免简单词影响语境）
+        allResults = Array.isArray(allResults) ? allResults.filter(item =>
+          typeof item?.original === 'string' && item.original.trim() &&
+          typeof item.translation === 'string' && item.translation.trim() &&
+          lowerText.includes(item.original.toLowerCase())
+        ) : [];
+        let cacheChanged = false;
         for (const item of allResults) {
           // 对于中文，不存储1个字的内容（即只存储2个字及以上的词汇）
           const isChinese = /[\u4e00-\u9fff]/.test(item.original);
           if (isChinese && item.original.length < 2) {
             continue; // 跳过1个字的中文词汇（只存储2个字及以上的）
           }
-          // 对于英文，不存储小于5个字符的单词
           const isEnglish = /^[a-zA-Z]+$/.test(item.original);
-          if (isEnglish && item.original.length < 5) {
-            continue; // 跳过小于5个字符的英文单词
+          if (isEnglish && item.original.length < minimumWordLength) {
+            continue;
           }
           
           const key = `${item.original.toLowerCase()}:${sourceLang}:${targetLang}`;
@@ -1098,7 +1088,7 @@ ${filteredText}
             wordCache.delete(firstKey);
           }
           
-          // 添加新项
+          cacheChanged = true;
           wordCache.set(key, {
             translation: item.translation,
             phonetic: item.phonetic || '',
@@ -1106,10 +1096,9 @@ ${filteredText}
           });
         }
         // 确保缓存保存完成
-        await saveWordCache();
+        if (cacheChanged) await saveWordCache();
 
-        // 本地过滤：只保留符合用户难度设置的词汇，并过滤掉小于5个字符的英文单词
-        // 记忆列表中的词汇绕过难度过滤
+        // 记忆词以外的词按难度和当前文本的最小词长过滤
         const memorizeWords = (config.memorizeList || []).map(w => w.word.toLowerCase());
         const filteredResults = allResults.filter(item => {
           const isInMemorizeList = memorizeWords.includes(item.original.toLowerCase()) ||
@@ -1118,9 +1107,8 @@ ${filteredText}
           if (!isInMemorizeList && !isDifficultyCompatible(item.difficulty || 'B1', config.difficultyRange)) {
             return false;
           }
-          // 过滤小于5个字符的英文单词（记忆列表中的词汇除外）
           const isEnglish = /^[a-zA-Z]+$/.test(item.original);
-          if (!isInMemorizeList && isEnglish && item.original.length < 5) {
+          if (!isInMemorizeList && isEnglish && item.original.length < minimumWordLength) {
             return false;
           }
           return true;
@@ -1163,8 +1151,7 @@ ${filteredText}
 
       } catch (error) {
         console.error('[VocabMeld] Async API Error:', error);
-        // API失败时返回空数组，不影响已显示的缓存结果
-        return [];
+        throw error;
       }
     })();
 
@@ -1325,7 +1312,7 @@ ${uncached.join(', ')}
     }
     
     // 找到包含该单词的元素，获取上下文
-    const elements = document.querySelectorAll('.vocabmeld-translated');
+    const elements = queryPageElements('.vocabmeld-translated');
     let contextSentence = '';
     let targetElement = null;
     
@@ -1333,9 +1320,9 @@ ${uncached.join(', ')}
       if (el.getAttribute('data-original')?.toLowerCase() === originalWord.toLowerCase()) {
         targetElement = el;
         // 获取父段落的文本作为上下文
-        const parent = el.closest('p, div, li, td, span') || el.parentElement;
+        const parent = el.parentElement?.closest(TEXT_BLOCK) || el.parentElement;
         if (parent) {
-          contextSentence = parent.textContent.trim().slice(0, 300);
+          contextSentence = getTextContent(parent).slice(0, 300);
         }
         break;
       }
@@ -1430,7 +1417,6 @@ ${originalWord}
       // 清除旧的词典缓存并重新获取
       const dictionaryType = config.dictionaryType || 'zh-en';
       const dictCacheKey = `${originalWord.toLowerCase()}_${dictionaryType}`;
-      dictCache.delete(dictCacheKey);
       // 同时清除持久化缓存
       if (persistentDictCache) {
         persistentDictCache.delete(dictCacheKey);
@@ -1440,7 +1426,7 @@ ${originalWord}
       fetchDictionaryData(originalWord).catch(() => {});
       
       // 更新页面上所有相同单词的显示
-      document.querySelectorAll('.vocabmeld-translated').forEach(el => {
+      queryPageElements('.vocabmeld-translated').forEach(el => {
         if (el.getAttribute('data-original')?.toLowerCase() === originalWord.toLowerCase()) {
           el.setAttribute('data-translation', result.translation);
           el.setAttribute('data-phonetic', result.phonetic || '');
@@ -1473,404 +1459,431 @@ ${originalWord}
   }
 
   async function processSpecificWords(targetWords) {
-    if (!config?.enabled || !targetWords?.length) {
+    if (!config?.enabled || !shouldProcessSite() || !targetWords?.length) {
       return 0;
     }
 
+    const generation = pageGeneration;
     const targetPatterns = targetWords.filter(Boolean).map(word => targetWordPattern(word));
     let processed = 0;
 
     // 查找页面中包含目标单词的文本节点（包括已处理过的容器）
     const textNodes = [];
-    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
-      acceptNode: (node) => {
-        // 跳过不应该处理的节点类型
-        const parent = node.parentElement;
-        if (!parent) return NodeFilter.FILTER_REJECT;
-        if (parent.closest('.vocabmeld-translated')) return NodeFilter.FILTER_REJECT;
-        
-        // 跳过脚本、样式等标签
-        if (SKIP_TAGS.includes(parent.tagName)) return NodeFilter.FILTER_REJECT;
-        
-        // 跳过代码相关的类
-        const classList = parent.className?.toString() || '';
-        if (SKIP_CLASSES.some(cls => classList.includes(cls) && cls !== 'vocabmeld-translated')) {
-          return NodeFilter.FILTER_REJECT;
-        }
-        
-        // 跳过隐藏元素（使用 offsetParent 快速检测）
-        if (parent.offsetParent === null && parent.tagName !== 'BODY' && parent.tagName !== 'HTML') {
-          const position = parent.style.position;
-          if (position !== 'fixed' && position !== 'sticky') {
-            return NodeFilter.FILTER_REJECT;
-          }
-        }
-        
-        // 跳过可编辑元素
-        if (parent.isContentEditable) return NodeFilter.FILTER_REJECT;
-        
-        const text = node.textContent.trim();
-        if (text.length === 0) return NodeFilter.FILTER_REJECT;
-        
-        // 跳过代码文本
-        if (isCodeText(text)) return NodeFilter.FILTER_REJECT;
-        
-        return NodeFilter.FILTER_ACCEPT;
-      }
+    walkPageContent(document.body, node => {
+      if (!isCodeText(node.data) && targetPatterns.some(pattern => pattern.test(node.data))) textNodes.push(node);
     });
-
-    let node;
-    while (node = walker.nextNode()) {
-      const text = node.textContent;
-      const containsTarget = targetPatterns.some(pattern => pattern.test(text));
-
-      if (containsTarget) {
-        textNodes.push(node);
-      }
-    }
 
     // 如果没有找到未翻译的文本节点，说明单词可能已经被翻译了
     if (textNodes.length === 0) {
       return 0;
     }
 
-    // 构造包含目标单词的文本段落用于处理
-    const segments = [];
-    const seenContainers = new Set();
-    for (const textNode of textNodes) {
-      // 获取更大的上下文（父元素的文本内容）
-      const container = textNode.parentElement;
-      if (!container || seenContainers.has(container)) continue;
-      seenContainers.add(container);
-      
-      // 获取容器的完整文本内容（包括已翻译的部分）
-      const containerText = getTextContent(container);
-      
-      // 如果容器文本太短，尝试获取更大的上下文
-      let contextText = containerText;
-      if (contextText.length < 30) {
-        const grandParent = container.parentElement;
-        if (grandParent) {
-          contextText = getTextContent(grandParent);
-        }
-      }
-
-      segments.push({ element: container, text: contextText });
-    }
-
-    // 获取目标单词的翻译
+    const containers = new Set(textNodes.map(getMutationContainer).filter(Boolean));
+    const originalText = new Map(Array.from(containers, element => [element, getTextContent(element)]));
     const translations = await translateSpecificWords(targetWords);
+    if (!translations.length || generation !== pageGeneration || !config.enabled || !shouldProcessSite()) return 0;
 
-    if (translations.length === 0) {
-      return 0;
+    for (const container of containers) {
+      if (container.isConnected && getTextContent(container) === originalText.get(container)) {
+        processed += applyReplacements(container, translations, true);
+      }
     }
-
-    // 应用到每个段落
-    for (const segment of segments) {
-      // 为每个翻译添加位置信息（基于当前段落的文本）
-      const replacements = translations.map(translation => {
-        const position = segment.text.toLowerCase().indexOf(translation.original.toLowerCase());
-        return {
-          original: translation.original,
-          translation: translation.translation,
-          phonetic: translation.phonetic,
-          difficulty: translation.difficulty,
-          position: position >= 0 ? position : 0
-        };
-      }).filter(r => r.position >= 0 || segment.text.toLowerCase().includes(r.original.toLowerCase()));
-
-      if (replacements.length === 0) continue;
-
-      const count = applyReplacements(segment.element, replacements, true);
-      processed += count;
-      
-      // 后台预加载词典数据
-      const wordsToFetch = replacements.map(r => r.original).concat(replacements.map(r => r.translation));
-      prefetchDictionaryData(wordsToFetch);
-    }
-
     return processed;
   }
 
   // ============ 页面处理 ============
-  const MAX_SEGMENTS_PER_REQUEST = 5; // 每个API请求处理的最大段落数
-  const REQUEST_INTERVAL_MS = 1000; // API请求间隔（毫秒），避免触发速率限制
+  // Each live element owns one revision. Detached nodes and old page revisions
+  // cannot receive a result that was requested for an earlier version of the DOM.
+  const MAX_SEGMENTS_PER_BATCH = 20;
+  const MAX_SEGMENTS_PER_REQUEST = 5;
+  const REQUEST_INTERVAL_MS = 1000;
+  const MUTATION_QUIET_MS = 650;
+  const rootObservers = new Map();
+  let containerStates = new WeakMap();
+  const pendingContainers = new Map();
+  const addedRoots = new Set();
+  const removedRoots = new Set();
+  const visibleShadowHosts = new Set();
+  let waitingShadowHosts = new WeakSet();
+  let shadowIntersection = null;
+  let shadowTimer = null;
+  let discoveryTimer = null;
+  let workTimer = null;
+  let workDue = Infinity;
+  let pageGeneration = 0;
+  let processedCount = 0;
+  let activeBatch = null;
 
-  // 使用 IntersectionObserver 实现懒加载
-  function setupIntersectionObserver() {
-    if (intersectionObserver) {
-      intersectionObserver.disconnect();
-    }
-
-    intersectionObserver = new IntersectionObserver((entries) => {
-      // 检查站点规则
-      if (!config?.enabled || !shouldProcessSite()) return;
-      
-      let hasNewVisible = false;
-      
-      for (const entry of entries) {
-        if (entry.isIntersecting) {
-          const container = entry.target;
-          // 跳过已处理的容器
-          if (container.hasAttribute('data-vocabmeld-processed')) {
-            continue;
-          }
-          
-          // 添加到待处理队列（即使已有 observing 标记，因为可能之前处理时被跳过了）
-          if (!pendingContainers.has(container)) {
-            pendingContainers.add(container);
-            container.setAttribute('data-vocabmeld-observing', 'true');
-            hasNewVisible = true;
-          }
-        }
-      }
-
-      // 有新可见容器时，触发处理
-      if (hasNewVisible && !isProcessing) {
-        processPendingContainers();
-      }
-    }, {
-      rootMargin: '500px 0px', // 提前 500px 开始加载
-      threshold: 0
-    });
+  function isPdfReader() {
+    return location.href.split(/[?#]/, 1)[0] === chrome.runtime.getURL('pdf.html');
   }
 
-  // 处理待处理的可见容器
-  const processPendingContainers = debounce(async () => {
-    if (isProcessing || pendingContainers.size === 0) return;
-
-    isProcessing = true;
-    const processingMarked = [];
-
-    try {
-      const containers = Array.from(pendingContainers).slice(0, MAX_SEGMENTS_PER_BATCH);
-      // 只移除本次要处理的容器，保留后续添加的
-      for (const container of containers) {
-        pendingContainers.delete(container);
-      }
-
-      // 收集需要处理的段落
-      const segments = [];
-      const whitelistWords = new Set((config.learnedWords || []).map(w => w.original.toLowerCase()));
-
-      for (const container of containers) {
-        // 移除观察标记
-        container.removeAttribute('data-vocabmeld-observing');
-
-        // 跳过已处理或正在处理的容器
-        if (container.hasAttribute('data-vocabmeld-processed') ||
-            container.hasAttribute('data-vocabmeld-processing')) continue;
-
-        const text = getTextContent(container);
-        if (!text || text.length < 20) continue;
-        if (isCodeText(text)) continue;
-        
-        const path = getElementPath(container);
-        const fingerprint = generateFingerprint(text, path);
-        if (processedFingerprints.has(fingerprint)) continue;
-        
-        // 过滤白名单词汇
-        let filteredText = text;
-        for (const word of whitelistWords) {
-          if (!word) continue;
-          const regex = targetWordPattern(word, 'giu');
-          const isCjk = /[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/u.test(word);
-          filteredText = filteredText.replace(regex, (...args) => isCjk ? '' : args[1]);
-        }
-        
-        if (filteredText.trim().length >= 20) {
-          container.setAttribute('data-vocabmeld-processing', 'true');
-          processingMarked.push(container);
-          segments.push({ element: container, text: text.slice(0, 2000), filteredText, fingerprint, path });
-        }
-      }
-
-      // 合并多个段落为一个请求，减少API调用次数
-      for (let i = 0; i < segments.length; i += MAX_SEGMENTS_PER_REQUEST) {
-        const batch = segments.slice(i, i + MAX_SEGMENTS_PER_REQUEST);
-        batch.forEach(segment => segment.element?.setAttribute('data-vocabmeld-loading', 'true'));
-        await processBatchSegments(batch, whitelistWords);
-        
-        // 添加请求间隔，避免触发API速率限制
-        if (i + MAX_SEGMENTS_PER_REQUEST < segments.length) {
-          await new Promise(resolve => setTimeout(resolve, REQUEST_INTERVAL_MS));
-        }
-      }
-    } finally {
-      processingMarked.forEach(container => container.removeAttribute('data-vocabmeld-processing'));
-      isProcessing = false;
-      
-      // 如果还有待处理的容器，继续处理
-      if (pendingContainers.size > 0) {
-        processPendingContainers();
-      }
-    }
-  }, 100);
-
-  // 批量处理多个段落（合并为一个API请求）
-  async function processBatchSegments(segments, whitelistWords) {
-    if (segments.length === 0) return;
-    const clearLoadingState = () => {
-      segments.forEach(segment => segment.element?.removeAttribute('data-vocabmeld-loading'));
-    };
-
-    // 合并所有段落的文本，用分隔符隔开
-    const combinedText = segments.map(s => s.filteredText).join('\n\n---\n\n');
-
-    try {
-      const result = await translateText(combinedText);
-
-      // 将翻译结果分配给各个段落
-      const allReplacements = [...(result.immediate || [])];
-
-      // 为每个段落应用匹配的翻译结果
-      for (const segment of segments) {
-        const segmentText = segment.text.toLowerCase();
-        const matchingReplacements = allReplacements.filter(r =>
-          segmentText.includes(r.original.toLowerCase()) &&
-          !whitelistWords.has(r.original.toLowerCase())
-        );
-
-        if (matchingReplacements.length > 0) {
-          applyReplacements(segment.element, matchingReplacements);
-          // 后台预加载词典数据
-          const wordsToFetch = matchingReplacements.map(r => r.original).concat(matchingReplacements.map(r => r.translation));
-          prefetchDictionaryData(wordsToFetch);
-        }
-        // 无论是否有替换，都标记为已处理
-        processedFingerprints.add(segment.fingerprint);
-      }
-
-      // 处理异步结果
-      if (result.async) {
-        try {
-          const asyncReplacements = await result.async;
-          if (asyncReplacements?.length) {
-            for (const segment of segments) {
-              const segmentText = segment.text.toLowerCase();
-              const alreadyReplaced = new Set();
-              segment.element.querySelectorAll('.vocabmeld-translated').forEach(el => {
-                const original = el.getAttribute('data-original');
-                if (original) alreadyReplaced.add(original.toLowerCase());
-              });
-
-              const matchingReplacements = asyncReplacements.filter(r =>
-                segmentText.includes(r.original.toLowerCase()) &&
-                !whitelistWords.has(r.original.toLowerCase()) &&
-                !alreadyReplaced.has(r.original.toLowerCase())
-              );
-
-              if (matchingReplacements.length > 0) {
-                applyReplacements(segment.element, matchingReplacements);
-                // 后台预加载词典数据
-                const wordsToFetch = matchingReplacements.map(r => r.original).concat(matchingReplacements.map(r => r.translation));
-                prefetchDictionaryData(wordsToFetch);
-              }
-            }
-          }
-        } catch (error) {
-          console.error('[VocabMeld] Async translation error:', error);
-        }
-      }
-    } catch (e) {
-      console.error('[VocabMeld] Batch processing error:', e);
-    } finally {
-      clearLoadingState();
-    }
-  }
-
-  // 检查元素是否在视口内
-  function isInViewport(element, margin = 500) {
-    const rect = element.getBoundingClientRect();
-    const viewportHeight = window.innerHeight;
-    return rect.bottom >= -margin && rect.top <= viewportHeight + margin;
-  }
-
-  // 检查站点是否应该被处理
   function shouldProcessSite() {
+    if (isPdfReader()) return true;
     const hostname = window.location.hostname;
     if (config.siteMode === 'all') {
-      // 所有网站模式：检查是否在排除列表中
-      if (config.excludedSites?.some(domain => hostname.includes(domain))) {
-        return false;
-      }
-    } else {
-      // 仅指定网站模式：检查是否在允许列表中
-      if (!config.allowedSites?.some(domain => hostname.includes(domain))) {
-        return false;
-      }
+      return !config.excludedSites?.some(domain => domain && hostname.includes(domain));
     }
-    return true;
+    return !!config.allowedSites?.some(domain => domain && hostname.includes(domain));
   }
 
-  // 观察页面中的文本容器
-  function observeTextContainers() {
-    if (!intersectionObserver) return;
-    if (!config?.enabled) return;
-    
-    // 检查站点规则
-    if (!shouldProcessSite()) return;
-    
-    const containers = findTextContainers(document.body);
-    let hasVisibleUnprocessed = false;
-    
-    for (const container of containers) {
-      // 跳过已处理的容器
-      if (container.hasAttribute('data-vocabmeld-processed')) {
-        continue;
+  // Range edits also split text nodes. Consume those synchronous records only,
+  // after delivering any outstanding edits the host page made to the same tree.
+  function withPageDomWrites(element, callback) {
+    const observer = rootObservers.get(element.getRootNode());
+    if (!observer) return callback();
+    handlePageMutations(observer.takeRecords());
+    try {
+      return callback();
+    } finally {
+      observer.takeRecords();
+    }
+  }
+
+  function observeRoot(root) {
+    if (rootObservers.has(root)) return;
+    const observer = new MutationObserver(handlePageMutations);
+    observer.observe(root, { childList: true, characterData: true, subtree: true });
+    rootObservers.set(root, observer);
+  }
+
+  function watchContainer(element, changed = false) {
+    if (!element.isConnected) return;
+    let state = containerStates.get(element);
+    if (!state) {
+      state = { revision: 0, visible: false, done: false, readyAt: 0 };
+      containerStates.set(element, state);
+      intersectionObserver.observe(element);
+    } else if (changed || state.failed) {
+      state.done = false;
+      state.failed = false;
+      intersectionObserver.observe(element);
+    }
+    if (changed) {
+      state.revision++;
+      state.readyAt = Date.now() + MUTATION_QUIET_MS;
+      if (state.visible) queueVisible(element, state);
+    }
+  }
+
+  function queueVisible(element, state) {
+    pendingContainers.set(element, state.readyAt);
+    scheduleWork(Math.max(state.readyAt, Date.now() + 60));
+  }
+
+  function scheduleWork(due) {
+    if (!intersectionObserver || isProcessing || due >= workDue) return;
+    clearTimeout(workTimer);
+    workDue = due;
+    workTimer = setTimeout(() => {
+      workDue = Infinity;
+      workTimer = null;
+      processPendingContainers().catch(error => console.error('[VocabMeld]', error));
+    }, Math.max(0, due - Date.now()));
+  }
+
+  function watchShadowHost(host) {
+    if (config.autoProcess && !waitingShadowHosts.has(host)) {
+      waitingShadowHosts.add(host);
+      shadowIntersection.observe(host);
+    }
+  }
+
+  // Attaching a shadow root to an already mounted Bili component does not
+  // generate a childList mutation. Only probe unresolved hosts near the viewport.
+  function checkShadowHosts() {
+    shadowTimer = null;
+    if (document.hidden || !config.autoProcess) return;
+    for (const host of visibleShadowHosts) {
+      if (!host.isConnected || host.shadowRoot) {
+        visibleShadowHosts.delete(host);
+        shadowIntersection.unobserve(host);
+        waitingShadowHosts.delete(host);
+        if (host.isConnected) discover(host);
       }
-      
-      // 检查是否在视口内且未被处理
-      if (isInViewport(container)) {
-        // 已经在视口内的容器，直接添加到待处理队列
-        if (!container.hasAttribute('data-vocabmeld-observing')) {
-          pendingContainers.add(container);
-          container.setAttribute('data-vocabmeld-observing', 'true');
-          hasVisibleUnprocessed = true;
+    }
+    if (visibleShadowHosts.size) shadowTimer = setTimeout(checkShadowHosts, 1000);
+  }
+
+  function discover(root, changed = false) {
+    if (!root.isConnected) return;
+    for (const element of findTextContainers(root, observeRoot, watchShadowHost)) {
+      watchContainer(element, changed);
+    }
+  }
+
+  function forgetRemovedTree(root) {
+    if (root.isConnected) return; // moved, not detached
+    function forget(element) {
+      if (containerStates.has(element)) {
+        intersectionObserver.unobserve(element);
+        pendingContainers.delete(element);
+        containerStates.delete(element);
+      }
+      if (waitingShadowHosts.delete(element)) {
+        shadowIntersection.unobserve(element);
+        visibleShadowHosts.delete(element);
+      }
+      if (element.shadowRoot) {
+        const observer = rootObservers.get(element.shadowRoot);
+        observer?.disconnect();
+        rootObservers.delete(element.shadowRoot);
+        element.shadowRoot.querySelectorAll('*').forEach(forget);
+      }
+    }
+    forget(root);
+    root.querySelectorAll('*').forEach(forget);
+  }
+
+  function hasQueuedAncestor(node, roots) {
+    for (let parent = node.parentNode; parent; parent = parent.parentNode || parent.host) {
+      if (roots.has(parent)) return true;
+    }
+    return false;
+  }
+
+  function flushDiscovery() {
+    discoveryTimer = null;
+    for (const root of removedRoots) {
+      if (!hasQueuedAncestor(root, removedRoots)) forgetRemovedTree(root);
+    }
+    removedRoots.clear();
+    if (config.autoProcess) {
+      for (const root of addedRoots) {
+        if (!hasQueuedAncestor(root, addedRoots)) discover(root, true);
+      }
+    }
+    addedRoots.clear();
+  }
+
+  function handlePageMutations(records) {
+    const changed = new Set();
+    for (const record of records) {
+      repairRewrittenText(record);
+      if (!record.target.isConnected || isExcludedTextTree(record.target)) continue;
+      const owner = getMutationContainer(record.target);
+      let affectsParent = record.type === 'characterData';
+      if (record.type === 'childList') {
+        for (const node of record.removedNodes) {
+          if (node.nodeType === Node.ELEMENT_NODE) removedRoots.add(node);
+          if (node.nodeType === Node.TEXT_NODE ||
+              (owner && containerStates.has(owner) && !isExcludedTextTree(node))) affectsParent = true;
+        }
+        for (const node of record.addedNodes) {
+          if (node.nodeType === Node.ELEMENT_NODE && !isExcludedTextTree(node)) {
+            if (config.autoProcess) addedRoots.add(node);
+            if (owner && containerStates.has(owner)) affectsParent = true;
+          }
+          if (node.nodeType === Node.TEXT_NODE) affectsParent = true;
         }
       }
-      
-      // 观察所有未处理的容器（用于后续滚动）
-      intersectionObserver.observe(container);
+      if (affectsParent && owner) changed.add(owner);
     }
-    
-    // 如果有可见但未处理的容器，立即触发处理
-    if (hasVisibleUnprocessed && !isProcessing) {
-      processPendingContainers();
+    for (const element of changed) {
+      if (config.autoProcess) {
+        watchContainer(element, true);
+      } else {
+        // Manual processing covers only the text present when clicked. A
+        // later edit invalidates that snapshot until the next explicit run.
+        const state = containerStates.get(element);
+        if (state) {
+          state.revision++;
+          finishContainer(element, state, true);
+        }
+      }
+    }
+    if ((addedRoots.size || removedRoots.size) && discoveryTimer === null) {
+      discoveryTimer = setTimeout(flushDiscovery, 40);
     }
   }
 
-  async function processPage(viewportOnly = true) {
+  function startPageProcessing() {
+    if (intersectionObserver) return;
+    intersectionObserver = new IntersectionObserver((entries, observer) => {
+      if (observer !== intersectionObserver) return;
+      for (const entry of entries) {
+        const state = containerStates.get(entry.target);
+        if (!state || state.done) continue;
+        state.visible = entry.isIntersecting && entry.target.isConnected;
+        if (state.visible) queueVisible(entry.target, state);
+        else pendingContainers.delete(entry.target);
+      }
+    }, { rootMargin: '500px 0px' });
+    shadowIntersection = new IntersectionObserver((entries, observer) => {
+      if (observer !== shadowIntersection) return;
+      for (const entry of entries) {
+        if (entry.isIntersecting && entry.target.isConnected) visibleShadowHosts.add(entry.target);
+        else visibleShadowHosts.delete(entry.target);
+      }
+      if (visibleShadowHosts.size && shadowTimer === null) checkShadowHosts();
+    }, { rootMargin: '500px 0px' });
+    observeRoot(document);
+  }
+
+  function stopPageProcessing() {
+    pageGeneration++;
+    if (activeBatch) {
+      for (const { element } of activeBatch) {
+        element.removeAttribute('data-vocabmeld-loading');
+        element.removeAttribute('data-vocabmeld-processing');
+      }
+      activeBatch = null;
+      isProcessing = false;
+    }
+    for (const observer of rootObservers.values()) observer.disconnect();
+    rootObservers.clear();
+    intersectionObserver?.disconnect();
+    shadowIntersection?.disconnect();
+    intersectionObserver = shadowIntersection = null;
+    clearTimeout(discoveryTimer);
+    clearTimeout(workTimer);
+    clearTimeout(shadowTimer);
+    discoveryTimer = workTimer = shadowTimer = null;
+    workDue = Infinity;
+    pendingContainers.clear();
+    addedRoots.clear();
+    removedRoots.clear();
+    visibleShadowHosts.clear();
+    containerStates = new WeakMap();
+    waitingShadowHosts = new WeakSet();
+    processedCount = 0;
+  }
+
+  function finishContainer(element, state, failed = false) {
+    state.done = true;
+    state.failed = failed;
+    state.visible = false;
+    pendingContainers.delete(element);
+    intersectionObserver.unobserve(element);
+  }
+
+  async function processPendingContainers() {
+    if (!intersectionObserver || isProcessing || !pendingContainers.size) return;
+    isProcessing = true;
+    const generation = pageGeneration;
+    const marked = [];
+    activeBatch = marked;
+    try {
+      const groups = new Map();
+      const now = Date.now();
+      const learned = new Set((config.learnedWords || []).map(w => w.original?.toLowerCase()).filter(Boolean));
+      const patterns = Array.from(learned, word => ({
+        regex: targetWordPattern(word, 'giu'),
+        separator: /[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/u.test(word) ? '' : '$1'
+      }));
+      for (const [element, readyAt] of pendingContainers) {
+        if (readyAt > now) continue;
+        pendingContainers.delete(element);
+        const state = containerStates.get(element);
+        if (!state?.visible || state.done || !element.isConnected) continue;
+        const minimum = minimumTextLength(element);
+        if (minimum < 20 && element.closest('[data-is-streaming="true"],[aria-busy="true"],.result-streaming,.streaming-animation')) {
+          // Some chat clients pause for seconds between tokens. Keep this
+          // one visible message pending until its explicit streaming flag clears.
+          state.readyAt = now + MUTATION_QUIET_MS;
+          pendingContainers.set(element, state.readyAt);
+          continue;
+        }
+        const text = getTextContent(element);
+        let filteredText = text;
+        for (const { regex, separator } of patterns) filteredText = filteredText.replace(regex, separator);
+        if (filteredText.trim().length < minimum || isCodeText(text)) {
+          finishContainer(element, state);
+          continue;
+        }
+        const lang = detectLanguage(filteredText);
+        if (!groups.has(lang)) groups.set(lang, []);
+        const segment = { element, state, revision: state.revision, text, filteredText };
+        groups.get(lang).push(segment);
+        marked.push(segment);
+        element.setAttribute('data-vocabmeld-processing', 'true');
+        if (marked.length >= MAX_SEGMENTS_PER_BATCH) break;
+      }
+      let requests = 0;
+      for (const segments of groups.values()) {
+        for (let i = 0; i < segments.length; i += MAX_SEGMENTS_PER_REQUEST) {
+          if (requests++) await new Promise(resolve => setTimeout(resolve, REQUEST_INTERVAL_MS));
+          if (generation !== pageGeneration) return;
+          const batch = segments.slice(i, i + MAX_SEGMENTS_PER_REQUEST).filter(isCurrentSegment);
+          if (batch.length) await processBatchSegments(batch, learned);
+        }
+      }
+    } finally {
+      if (activeBatch === marked) {
+        for (const { element } of marked) {
+          element.removeAttribute('data-vocabmeld-loading');
+          element.removeAttribute('data-vocabmeld-processing');
+        }
+        activeBatch = null;
+        isProcessing = false;
+        if (pendingContainers.size) {
+          let soonest = Infinity;
+          for (const readyAt of pendingContainers.values()) soonest = Math.min(soonest, readyAt);
+          scheduleWork(Math.max(Date.now() + 60, soonest));
+        }
+      }
+    }
+  }
+
+  function isCurrentSegment({ element, state, revision }) {
+    return element.isConnected && containerStates.get(element) === state &&
+      state.visible && state.revision === revision && !isExcludedTextTree(element);
+  }
+
+  async function processBatchSegments(segments, learned) {
+    for (const { element } of segments) element.setAttribute('data-vocabmeld-loading', 'true');
+    const applied = new Map();
+    function applyResults(results) {
+      if (!results?.length) return;
+      const learnedNow = new Set((config.learnedWords || []).map(w => w.original?.toLowerCase()));
+      for (const segment of segments) {
+        if (!isCurrentSegment(segment) || getTextContent(segment.element) !== segment.text) continue;
+        const words = applied.get(segment) || new Set();
+        const source = segment.text.toLowerCase();
+        const matches = [];
+        for (const result of results) {
+          const word = result.original?.toLowerCase();
+          if (!word || learned.has(word) || learnedNow.has(word) || words.has(word) || !source.includes(word)) continue;
+          words.add(word);
+          matches.push(result);
+        }
+        if (matches.length) applyReplacements(segment.element, matches);
+        applied.set(segment, words);
+      }
+    }
+    let failed = false;
+    try {
+      const result = await translateText(segments.map(s => s.filteredText).join('\n\n---\n\n'),
+        segments.some(s => minimumTextLength(s.element) < 20));
+      applyResults(result.immediate);
+      if (result.async) applyResults(await result.async);
+    } catch (error) {
+      failed = true;
+      console.error('[VocabMeld] Batch processing error:', error);
+    } finally {
+      for (const segment of segments) {
+        if (!isCurrentSegment(segment)) continue;
+        finishContainer(segment.element, segment.state, failed);
+        if (!failed) processedCount++;
+      }
+    }
+  }
+
+  async function processPage() {
     if (!config?.enabled) return { processed: 0, disabled: true };
-
-    // 检查站点规则
-    const hostname = window.location.hostname;
-    if (config.siteMode === 'all') {
-      if (config.excludedSites?.some(domain => hostname.includes(domain))) {
-        return { processed: 0, excluded: true };
-      }
-    } else {
-      if (!config.allowedSites?.some(domain => hostname.includes(domain))) {
-        return { processed: 0, excluded: true };
-      }
+    if (!shouldProcessSite()) return { processed: 0, excluded: true };
+    startPageProcessing();
+    if (!config.autoProcess) {
+      // A reader can replace the page and dispatch a manual command in the
+      // same task, before the browser delivers that mutation.
+      for (const observer of rootObservers.values()) handlePageMutations(observer.takeRecords());
     }
-
-    // 确保缓存已加载
-    if (wordCache.size === 0) {
-      await loadWordCache();
-    }
-
-    // 处理记忆列表中的单词
-    const memorizeWords = (config.memorizeList || []).map(w => w.word).filter(w => w && w.trim());
-    if (memorizeWords.length > 0) {
-      processSpecificWords(memorizeWords).catch(console.error);
-    }
-
-    // 使用 IntersectionObserver 懒加载
-    observeTextContainers();
-
+    const memorizeWords = (config.memorizeList || []).map(w => w.word).filter(Boolean);
+    if (memorizeWords.length) processSpecificWords(memorizeWords).catch(console.error);
+    discover(document.body);
     return { processed: 0, lazy: true };
   }
+
 
   // ============ UI 组件 ============
   function createTooltip() {
@@ -1884,7 +1897,7 @@ ${originalWord}
   }
 
   // 词典缓存
-  const dictCache = new Map();
+  const pendingDictionaryRequests = new Map();
   const DICT_CACHE_STORAGE_KEY = 'vocabmeld_dict_cache';
   const DICT_CACHE_MAX_SIZE = 500;
   let persistentDictCache = null;
@@ -2137,84 +2150,57 @@ ${originalWord}
   }
 
   // 获取词典数据（根据配置选择 API）
-  async function fetchDictionaryData(word, lang = null) {
+  async function fetchDictionaryData(word) {
     const dictionaryType = config.dictionaryType || 'en-en';
     const cacheKey = `${word.toLowerCase()}_${dictionaryType}`;
-    
-    // 1. 检查内存缓存
-    if (dictCache.has(cacheKey)) {
-      return dictCache.get(cacheKey);
-    }
-    
-    // 2. 检查持久化缓存
-    const persistedValue = await getDictCacheValue(cacheKey);
-    if (persistedValue !== undefined) {
-      dictCache.set(cacheKey, persistedValue);
-      return persistedValue;
-    }
+    const cached = await getDictCacheValue(cacheKey);
+    if (cached !== undefined) return cached;
+    if (pendingDictionaryRequests.has(cacheKey)) return pendingDictionaryRequests.get(cacheKey);
 
-    try {
-      let result = null;
-      
-      if (dictionaryType === 'zh-en') {
-        // 中英释义：使用有道词典
-        result = await fetchYoudaoData(word);
-      } else {
-        // 英英释义：使用 Wiktionary
-        result = await fetchWiktionaryData(word);
-      }
-      
-      dictCache.set(cacheKey, result);
+    const request = (async () => {
+      const result = dictionaryType === 'zh-en'
+        ? await fetchYoudaoData(word)
+        : await fetchWiktionaryData(word);
       await setDictCacheValue(cacheKey, result);
       return result;
-    } catch (e) {
-      console.error('[VocabMeld] Dictionary fetch error:', e);
-      dictCache.set(cacheKey, null);
-      setDictCacheValue(cacheKey, null);
-      return null;
+    })();
+    pendingDictionaryRequests.set(cacheKey, request);
+    try {
+      return await request;
+    } finally {
+      pendingDictionaryRequests.delete(cacheKey);
     }
   }
 
-  // 预加载词典数据（替换完成后后台调用）
-  function prefetchDictionaryData(words) {
-    const targetLang = config.targetLanguage || 'en';
-    const dictionaryType = config.dictionaryType || 'en-en';
-    
-    for (const word of words) {
-      const wordLang = detectLanguage(word);
-      // 只预加载英文单词（词典主要支持英文）
-      if (wordLang !== 'en') continue;
-      
-      const cacheKey = `${word.toLowerCase()}_${dictionaryType}`;
-      if (dictCache.has(cacheKey)) continue;
-      
-      // 后台静默加载，不阻塞
-      fetchDictionaryData(word).catch(() => {});
-    }
-  }
-
-  // 更新tooltip的词典内容
   function updateTooltipDictionary(dictData) {
-    if (!tooltip || !dictData) return;
-    
-    const dictContainer = tooltip.querySelector('.vocabmeld-tooltip-dict');
-    if (!dictContainer) return;
-    
-    let html = '';
-    for (const meaning of dictData.meanings) {
-      html += `<div class="vocabmeld-dict-entry">`;
-      // 只有当词性非空时才显示词性标签
+    const container = tooltip?.querySelector('.vocabmeld-tooltip-dict');
+    if (!container) return;
+    container.replaceChildren();
+    for (const meaning of dictData?.meanings || []) {
+      const entry = document.createElement('div');
+      entry.className = 'vocabmeld-dict-entry';
       if (meaning.partOfSpeech) {
-        html += `<span class="vocabmeld-dict-pos">${meaning.partOfSpeech}</span>`;
+        const pos = document.createElement('span');
+        pos.className = 'vocabmeld-dict-pos';
+        pos.textContent = meaning.partOfSpeech;
+        entry.append(pos);
       }
-      html += `<ul class="vocabmeld-dict-defs">`;
-      for (const def of meaning.definitions) {
-        html += `<li>${def}</li>`;
+      const list = document.createElement('ul');
+      list.className = 'vocabmeld-dict-defs';
+      for (const definition of meaning.definitions) {
+        const item = document.createElement('li');
+        item.textContent = definition;
+        list.append(item);
       }
-      html += `</ul></div>`;
+      entry.append(list);
+      container.append(entry);
     }
-    
-    dictContainer.innerHTML = html || '<div class="vocabmeld-dict-empty">暂无词典数据</div>';
+    if (!container.childElementCount) {
+      const empty = document.createElement('div');
+      empty.className = 'vocabmeld-dict-empty';
+      empty.textContent = '暂无词典数据';
+      container.append(empty);
+    }
   }
 
   function getTooltipPosition(elementRect, tooltipRect, viewportWidth, viewportHeight) {
@@ -2341,39 +2327,20 @@ ${originalWord}
     tooltip.style.left = `${position.left}px`;
     tooltip.style.top = `${position.top}px`;
     
-    // 显示词典数据（优先从缓存获取）
-    const dictionaryType = config.dictionaryType || 'en-en';
-    const dictContainer = tooltip.querySelector('.vocabmeld-tooltip-dict');
-    if (dictContainer) {
-      if (dictWord) {
-        const cacheKey = `${dictWord.toLowerCase()}_${dictionaryType}`;
-        const cachedData = dictCache.get(cacheKey);
-        if (cachedData) {
-          // 缓存命中，直接显示
-          updateTooltipDictionary(cachedData);
-        } else {
-          // 缓存未命中，显示加载中并异步获取
-          dictContainer.innerHTML = '<div class="vocabmeld-dict-loading">加载词典...</div>';
-          fetchDictionaryData(dictWord).then(dictData => {
-            if (tooltip.style.display !== 'none') {
-              if (dictData) {
-                updateTooltipDictionary(dictData);
-              } else {
-                dictContainer.innerHTML = '<div class="vocabmeld-dict-empty">暂无词典数据</div>';
-              }
-            }
-          });
-        }
-      } else {
-        // 非英文单词
-        dictContainer.innerHTML = '<div class="vocabmeld-dict-empty">暂无词典数据</div>';
-      }
+    if (dictWord) {
+      const dictContainer = tooltip.querySelector('.vocabmeld-tooltip-dict');
+      dictContainer.textContent = '加载词典...';
+      fetchDictionaryData(dictWord).then(data => {
+        if (currentTooltipElement === element) updateTooltipDictionary(data);
+      });
+    } else {
+      updateTooltipDictionary(null);
     }
   }
 
   function hideTooltip(immediate = false) {
+    clearTimeout(tooltipHideTimeout);
     if (immediate) {
-      clearTimeout(tooltipHideTimeout);
       if (tooltip) tooltip.style.display = 'none';
       currentTooltipElement = null;
     } else {
@@ -2422,9 +2389,8 @@ ${originalWord}
   }
 
   // ============ 事件处理 ============
-  function setupEventListeners() {
-    // 悬停显示提示 - 使用捕获模式确保能捕获到事件
-    document.addEventListener('mouseover', (e) => {
+  function setupWordHover(root) {
+    root.addEventListener('mouseover', (e) => {
       const target = e.target.closest('.vocabmeld-translated');
       const tooltipTarget = e.target.closest('.vocabmeld-tooltip');
 
@@ -2437,25 +2403,30 @@ ${originalWord}
       }
     }, true); // 使用捕获模式
 
-    document.addEventListener('mouseout', (e) => {
+    root.addEventListener('mouseout', (e) => {
       const target = e.target.closest('.vocabmeld-translated');
       const tooltipTarget = e.target.closest('.vocabmeld-tooltip');
       const relatedTarget = e.relatedTarget;
 
       // 从翻译元素移出时，延迟隐藏
       if (target &&
-          !relatedTarget?.closest('.vocabmeld-translated') &&
-          !relatedTarget?.closest('.vocabmeld-tooltip')) {
+          !relatedTarget?.closest?.('.vocabmeld-translated') &&
+          !relatedTarget?.closest?.('.vocabmeld-tooltip')) {
         hideTooltip();
       }
 
       // 从 tooltip 移出时，延迟隐藏
       if (tooltipTarget &&
-          !relatedTarget?.closest('.vocabmeld-tooltip') &&
-          !relatedTarget?.closest('.vocabmeld-translated')) {
+          !relatedTarget?.closest?.('.vocabmeld-tooltip') &&
+          !relatedTarget?.closest?.('.vocabmeld-translated')) {
         hideTooltip();
       }
     }, true); // 使用捕获模式
+
+  }
+
+  function setupEventListeners() {
+    setupWordHover(document);
 
     // tooltip 按钮点击事件
     document.addEventListener('click', (e) => {
@@ -2548,7 +2519,8 @@ ${originalWord}
 
     // 选择文本显示添加按钮
     document.addEventListener('mouseup', (e) => {
-      if (e.target.closest('.vocabmeld-selection-popup')) return;
+      const target = e.composedPath()[0];
+      if (target.closest?.('.vocabmeld-selection-popup')) return;
       
       // 如果关闭了选中添加功能，直接隐藏弹窗
       if (!config?.showAddMemorize) {
@@ -2560,7 +2532,7 @@ ${originalWord}
         const selection = window.getSelection();
         const text = selection.toString().trim();
         
-        if (text && text.length > 1 && text.length < 50 && !e.target.closest('.vocabmeld-translated')) {
+        if (text && text.length > 1 && text.length < 50 && !target.closest?.('.vocabmeld-translated')) {
           const range = selection.getRangeAt(0);
           const rect = range.getBoundingClientRect();
           
@@ -2573,63 +2545,46 @@ ${originalWord}
       }, 10);
     });
 
-    // 滚动处理（懒加载）- 使用 IntersectionObserver 时，滚动时重新观察新容器
-    const handleScroll = debounce(() => {
-      if (config?.autoProcess && config?.enabled) {
-        observeTextContainers();
-      }
-    }, 300);
-    window.addEventListener('scroll', handleScroll, { passive: true });
-
-    // 监听 DOM 变化，观察新增的文本容器
-    const mutationObserver = new MutationObserver(debounce(() => {
-      if (config?.autoProcess && config?.enabled) {
-        observeTextContainers();
-      }
-    }, 500));
-    
-    mutationObserver.observe(document.body, {
-      childList: true,
-      subtree: true
-    });
-
-    // 监听配置变化
+    // Statistics are written on each translation. Reload only for settings
+    // the content script consumes, so a counter update never touches the DOM.
     chrome.storage.onChanged.addListener((changes, areaName) => {
-      if (areaName === 'sync') {
-        loadConfig().then(() => {
-          if (changes.enabled?.newValue === false) {
-            restoreAll();
-          }
-          // 主题变化时更新 UI
-          if (changes.theme) {
-            updateUITheme();
-          }
-          // 难度、强度、样式或处理模式变化时，需要重新处理页面
-          if (changes.difficultyRange || changes.difficultyLevel || changes.intensity || changes.translationStyle || changes.processMode) {
-            restoreAll(); // 先恢复页面（会清除 processedFingerprints）
-            if (config.enabled) {
-              processPage(); // 重新处理
+      if (areaName === 'local' && config) {
+        for (const key of ['learnedWords', 'memorizeList']) {
+          if (!(key in changes)) continue;
+          const field = key === 'learnedWords' ? 'original' : 'word';
+          const previous = new Set((config[key] || []).map(item => item[field]?.toLowerCase()));
+          config[key] = changes[key].newValue || [];
+          // The originating tab has already updated its list synchronously.
+          const added = config[key].map(item => item[field]).filter(word => word && !previous.has(word.toLowerCase()));
+          if (!added.length || !config.enabled || !shouldProcessSite()) continue;
+          if (key === 'learnedWords') {
+            const learned = new Set(added.map(word => word.toLowerCase()));
+            for (const el of queryPageElements('.vocabmeld-translated')) {
+              if (learned.has(el.dataset.original?.toLowerCase())) restoreOriginal(el);
             }
+          } else if (config.autoProcess && intersectionObserver) {
+            processSpecificWords(added).catch(console.error);
           }
-          // 记忆列表变化时，处理新添加的单词
-          if (changes.memorizeList) {
-            const oldList = changes.memorizeList.oldValue || [];
-            const newList = changes.memorizeList.newValue || [];
-            // 找出新添加的单词
-            const oldWords = new Set(oldList.map(w => w.word.toLowerCase()));
-            const newWords = newList
-              .filter(w => !oldWords.has(w.word.toLowerCase()))
-              .map(w => w.word);
-            
-              if (newWords.length > 0 && config.enabled) {
-                // 延迟处理，确保DOM已更新
-                setTimeout(() => {
-                  processSpecificWords(newWords);
-                }, 200);
-              }
-          }
-        });
+        }
+        return;
       }
+      if (areaName !== 'sync' || !config) return;
+      if (!Object.keys(changes).some(key => key in config || key === 'blacklist')) return;
+      const wasActive = !!intersectionObserver;
+      loadConfig().then(() => {
+        if (changes.theme) updateUITheme();
+        if (!config.enabled || !shouldProcessSite()) {
+          if (wasActive || changes.enabled || changes.siteMode) restoreAll();
+          return;
+        }
+        const reset = ['difficultyRange', 'difficultyLevel', 'intensity', 'translationStyle',
+          'processMode', 'nativeLanguage', 'targetLanguage'].some(key => key in changes);
+        if (reset) restoreAll();
+        const activationChanged = ['autoProcess', 'enabled', 'siteMode', 'allowedSites',
+          'excludedSites', 'blacklist'].some(key => key in changes);
+        if ((reset && (wasActive || config.autoProcess)) ||
+            (config.autoProcess && activationChanged && (changes.autoProcess || !intersectionObserver))) processPage();
+      });
     });
 
     // 监听来自 popup 或 background 的消息
@@ -2667,7 +2622,7 @@ ${originalWord}
       }
       if (message.action === 'getStatus') {
         sendResponse({
-          processed: processedFingerprints.size,
+          processed: processedCount,
           isProcessing,
           enabled: config?.enabled
         });
@@ -2684,25 +2639,12 @@ ${originalWord}
     createTooltip();
     createSelectionPopup();
     
-    // 初始化 IntersectionObserver
-    setupIntersectionObserver();
-    
     setupEventListeners();
-    
-    // 自动处理 - 使用 IntersectionObserver 懒加载
-    if (config.autoProcess && config.enabled && config.apiEndpoint) {
-      // 延迟启动，等待页面渲染完成
-      setTimeout(() => {
-        // 先处理记忆列表中的单词
-        const memorizeWords = (config.memorizeList || []).map(w => w.word).filter(w => w && w.trim());
-        if (memorizeWords.length > 0) {
-          processSpecificWords(memorizeWords).catch(console.error);
-        }
-        // 开始观察文本容器
-        observeTextContainers();
-      }, 500);
-    }
-    
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && visibleShadowHosts.size && shadowTimer === null) checkShadowHosts();
+    });
+    if (isPdfReader()) document.addEventListener('vocabmeld-process-pdf', processPage);
+    if (config.autoProcess && config.enabled && config.apiEndpoint) processPage();
   }
 
   // 启动

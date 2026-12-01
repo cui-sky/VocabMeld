@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>本地 PDF · VocabMeld</title>
+  <link rel="icon" href="icons/icon32.png">
+  <link rel="stylesheet" href="css/content.css">
+  <link rel="stylesheet" href="css/pdf.css">
+</head>
+<body>
+  <header data-vocabmeld-ui translate="no">
+    <img src="icons/icon32.png" width="26" height="26" alt="">
+    <strong>VocabMeld</strong>
+    <span>本地 PDF</span>
+    <label class="file-button">
+      选择 PDF<input id="pdfFile" type="file" accept=".pdf,application/pdf" disabled>
+    </label>
+  </header>
+  <main>
+    <section data-vocabmeld-ui translate="no" aria-label="阅读工具">
+      <h1 id="documentName">打开本地 PDF</h1>
+      <div class="toolbar" id="pdfTools" hidden>
+        <button id="prevPage" type="button">上一页</button>
+        <label>第 <input id="pageNumber" type="number" min="1" value="1" aria-label="页码"> / <span id="pageCount"></span> 页</label>
+        <button id="nextPage" type="button">下一页</button>
+        <button id="translatePage" type="button">处理本页词汇</button>
+        <a id="originalPdf" target="_blank" rel="noopener">查看原版</a>
+      </div>
+      <p id="pdfStatus" role="status">请选择有文字层的 PDF。翻译时，当前页的文字片段会发给你设置的 AI 服务。</p>
+    </section>
+    <article id="pdfText" aria-label="本页正文"></article>
+  </main>
+  <script src="js/content.js"></script>
+  <script type="module" src="js/pdf-reader.mjs"></script>
+</body>
+</html>

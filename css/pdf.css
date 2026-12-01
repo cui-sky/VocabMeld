@@ -1,0 +1,38 @@
+:root {
+  color-scheme: light dark;
+  font: 16px/1.6 Inter, system-ui, sans-serif;
+  color: CanvasText;
+  background: Canvas;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+header {
+  display: flex;
+  align-items: center;
+  gap: .6rem;
+  padding: .75rem max(1rem, calc((100% - 54rem) / 2));
+  border-bottom: 1px solid color-mix(in srgb, CanvasText 22%, transparent);
+}
+main { max-width: 56rem; margin: 2rem auto; padding: 0 1rem; }
+h1 { font-size: 1.45rem; overflow-wrap: anywhere; }
+.toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: .6rem; }
+[hidden] { display: none; }
+.file-button, button, #originalPdf {
+  display: inline-block;
+  border-radius: .5rem;
+  padding: .4rem .8rem;
+  border: 1px solid color-mix(in srgb, CanvasText 30%, transparent);
+  background: Canvas;
+  color: CanvasText;
+  font: inherit;
+  cursor: pointer;
+  text-decoration: none;
+}
+.file-button { position: relative; margin-left: auto; color: white; background: #4f46e5; }
+.file-button input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
+.file-button:focus-within { outline: 2px solid Highlight; outline-offset: 2px; }
+button:disabled { opacity: .45; cursor: default; }
+#pageNumber { width: 4.5rem; font: inherit; }
+#pdfStatus { color: color-mix(in srgb, CanvasText 75%, Canvas); }
+#pdfText { font: 1.15rem/1.95 Georgia, "Songti SC", SimSun, serif; overflow-wrap: break-word; }
+#pdfText p { margin: 0 0 1em; }

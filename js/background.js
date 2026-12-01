@@ -1,3 +1,5 @@
+import { processTabPage } from './pdf-tabs.mjs';
+
 /**
  * VocabMeld 后台脚本
  * 处理扩展级别的事件和消息
@@ -316,14 +318,14 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
   }
   
   if (info.menuItemId === 'vocabmeld-process-page') {
-    chrome.tabs.sendMessage(tab.id, { action: 'processPage' });
+    processTabPage(tab).catch(console.debug);
   }
 });
 
 // 快捷键处理
 chrome.commands.onCommand.addListener((command, tab) => {
   if (command === 'toggle-translation') {
-    chrome.tabs.sendMessage(tab.id, { action: 'processPage' });
+    if (tab) processTabPage(tab).catch(console.debug);
   }
 });
 

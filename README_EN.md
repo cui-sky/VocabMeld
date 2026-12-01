@@ -86,6 +86,12 @@ Under More, manually upload or restore a WebDAV backup using the full HTTPS file
 | Click "Memorize" | Add to memorize list |
 | Select text | Add to memorize list |
 
+### Chats, comments and local PDFs
+
+- Enable automatic processing to annotate vocabulary in new chat replies and expanded Bilibili comments. Press `Alt+T` for manual processing.
+- Choose **打开本地 PDF** in the extension menu, then **选择 PDF** to open a file. The text reader supports page navigation and vocabulary annotations. Choose **查看原版** for the original layout and figures.
+- The reader extracts selectable text. Run OCR first on scanned pages. PDF parsing runs locally. Text selected for translation goes to your configured AI provider.
+
 **Recommended Setup**: Native Chinese + Learning English + B1 difficulty + Medium intensity
 
 ---

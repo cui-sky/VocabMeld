@@ -14,41 +14,24 @@ function section(start, end) {
 
 const matcher = section('  function targetWordPattern(', '  async function processSpecificWords(');
 
-test('container discovery includes semantic paragraphs with nested or split short text nodes', () => {
-  const paragraphWithNestedText = {
-    tagName: 'P',
-    childNodes: [{ nodeType: 1 }],
-    textContent: 'A paragraph whose content is entirely inside inline elements.'
-  };
-  const paragraphWithSplitText = {
-    tagName: 'P',
-    childNodes: [
-      { nodeType: 3, textContent: 'Short ' },
-      { nodeType: 3, textContent: 'text nodes ' },
-      { nodeType: 3, textContent: 'combine.' }
-    ],
-    textContent: 'Short text nodes combine.'
-  };
-  const wrapper = { tagName: 'ARTICLE', childNodes: [], textContent: paragraphWithNestedText.textContent };
-  const nodes = [paragraphWithNestedText, paragraphWithSplitText, wrapper];
+test('container discovery combines split and nested text into each owning paragraph', () => {
+  const first = { contains: () => false }, second = { contains: () => false };
+  const text = [
+    { owner: first, data: 'Nested inline text in a paragraph.' },
+    { owner: second, data: 'Short ' },
+    { owner: second, data: 'text nodes ' },
+    { owner: second, data: 'combine.' },
+    { owner: { contains: () => false }, data: 'Too short' }
+  ];
   const context = {
-    Node: { TEXT_NODE: 3 },
-    NodeFilter: { SHOW_ELEMENT: 1, FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3 },
-    shouldSkipNode: () => false,
-    document: {
-      createTreeWalker(root, type, filter) {
-        const accepted = nodes.filter(node => filter.acceptNode(node) === 1);
-        let index = 0;
-        return { nextNode: () => accepted[index++] || null };
-      }
-    }
+    walkPageContent(root, onText) { text.forEach(onText); },
+    getMutationContainer: node => node.owner,
+    minimumTextLength: () => 20
   };
-  const discovery = section('  function findTextContainers(', '  function getTextContent(');
+  const discovery = section('  function findTextContainers(', '  function queryPageElements(');
   vm.runInNewContext(discovery + '\nthis.find = findTextContainers;', context);
-  const found = context.find({});
-  assert.equal(found.length, 2);
-  assert.equal(found[0], paragraphWithNestedText);
-  assert.equal(found[1], paragraphWithSplitText);
+  const found = Array.from(context.find({}));
+  assert.deepEqual(found, [first, second]);
 });
 
 test('word matching escapes metacharacters and respects Unicode boundaries', () => {
@@ -96,127 +79,52 @@ test('tooltip placement stays within the viewport and moves above a lower-edge a
   assert.equal(position.top, 62);
 });
 
-test('replacement skips partial and translated words and can replace all occurrences', () => {
-  const parent = {
-    closest: () => null, tagName: 'P', className: '', offsetParent: {}, isContentEditable: false
-  };
-  const translatedParent = { ...parent, closest: () => ({}) };
-  let nodes = [
-    { parentElement: parent, textContent: 'concatenate cat cat' },
-    { parentElement: translatedParent, textContent: 'cat' }
-  ];
-  const element = { contains: node => nodes.includes(node), setAttribute() {} };
-  let inserted = 0;
+test('replacement skips partial words and applies repeated matches from right to left', () => {
+  const node = { data: 'concatenate cat cat', getRootNode: () => ({}) };
+  const inserted = [];
+  const element = { getRootNode: () => ({}), setAttribute() {} };
   const context = {
-    SKIP_TAGS: [], SKIP_CLASSES: [],
-    NodeFilter: { SHOW_TEXT: 4, FILTER_ACCEPT: 1, FILTER_REJECT: 2 },
+    walkContainerText: (_, onText) => onText(node),
+    withPageDomWrites: (_, fn) => fn(), trackSplit() {},
     document: {
-      createTreeWalker(root, type, filter) {
-        const accepted = nodes.filter(node => filter.acceptNode(node) === 1);
-        let index = 0;
-        return { nextNode: () => accepted[index++] || null };
-      },
       createRange() {
-        let node, start, end;
+        let start, end;
         return {
-          setStart(n, position) { node = n; start = position; },
-          setEnd(n, position) { end = position; },
-          toString() { return node.textContent.slice(start, end); },
-          deleteContents() {},
-          insertNode() {
-            const index = nodes.indexOf(node);
-            nodes.splice(index, 1,
-              { parentElement: parent, textContent: node.textContent.slice(0, start) },
-              { parentElement: parent, textContent: node.textContent.slice(end) });
-            inserted++;
-          }
+          setStart(n, i) { start = i; },
+          setEnd(n, i) { end = i; },
+          deleteContents() { node.data = node.data.slice(0, start) + node.data.slice(end); },
+          insertNode() { inserted.push(start); node.data = node.data.slice(0, start); }
         };
       }
     },
-    createReplacementElement: () => ({}), console
+    createReplacementElement: () => ({})
   };
-  const replacement = section('  function applyReplacements(', '  function restoreOriginal(');
+  const replacement = section('  function applyReplacements(', '  // The framework');
   vm.runInNewContext(matcher + replacement + '\nthis.apply = applyReplacements;', context);
   assert.equal(context.apply(element, [{ original: 'cat', translation: '猫' }], true), 2);
-  assert.equal(inserted, 2);
-  assert.equal(nodes[0].textContent, 'concatenate ');
+  assert.deepEqual(inserted, [16, 12]);
+  assert.equal(node.data, 'concatenate ');
 });
 
 test('specific-word processing includes short and repeated identical containers', async () => {
   const calls = [];
-  function parent(translated = false) {
-    return {
-      tagName: 'P', className: '', offsetParent: {}, style: {}, isContentEditable: false,
-      closest(selector) { return selector === '.vocabmeld-translated' && translated ? {} : null; }
-    };
-  }
-  const first = parent();
-  const second = parent();
+  const first = { isConnected: true }, second = { isConnected: true };
   const nodes = [
-    { parentElement: parent(true), textContent: 'cat' },
-    { parentElement: first, textContent: 'cat' },
-    { parentElement: first, textContent: 'cat' },
-    { parentElement: second, textContent: 'cat' },
-    { parentElement: parent(), textContent: 'caterpillar' }
+    { parentElement: first, data: 'cat' }, { parentElement: first, data: 'cat' },
+    { parentElement: second, data: 'cat' }, { parentElement: {}, data: 'caterpillar' }
   ];
   const context = {
-    config: { enabled: true }, SKIP_TAGS: [], SKIP_CLASSES: [],
-    NodeFilter: { SHOW_TEXT: 4, FILTER_ACCEPT: 1, FILTER_REJECT: 2 },
-    document: {
-      body: {},
-      createTreeWalker(root, type, filter) {
-        const accepted = nodes.filter(node => filter.acceptNode(node) === 1);
-        let index = 0;
-        return { nextNode: () => accepted[index++] || null };
-      }
-    },
-    isCodeText: () => false, getTextContent: () => 'cat',
+    config: { enabled: true }, pageGeneration: 1, shouldProcessSite: () => true,
+    document: { body: {} }, walkPageContent: (root, onText) => nodes.forEach(onText),
+    getMutationContainer: node => node.parentElement, isCodeText: () => false, getTextContent: () => 'cat',
     translateSpecificWords: async () => [{ original: 'cat', translation: '猫' }],
-    applyReplacements: (element, replacements, all) => { calls.push({ element, all }); return 1; },
-    prefetchDictionaryData: () => {}
+    applyReplacements: (element, replacements, all) => { calls.push({ element, all }); return 1; }
   };
   const process = section('  async function processSpecificWords(', '  // ============ 页面处理 ============');
   vm.runInNewContext(matcher + process + '\nthis.process = processSpecificWords;', context);
   assert.equal(await context.process(['cat']), 2);
   assert.deepEqual(calls.map(call => call.element), [first, second]);
   assert.equal(calls.every(call => call.all), true);
-});
-
-test('learned metacharacter words are filtered and processing marks are cleared on failure', async () => {
-  function container(text) {
-    const attributes = new Set();
-    return {
-      text, attributes,
-      hasAttribute: name => attributes.has(name),
-      setAttribute: name => attributes.add(name),
-      removeAttribute: name => attributes.delete(name)
-    };
-  }
-  const eligible = container('The cc++ language and 中文词 appear in this sufficiently long paragraph about programming.');
-  const shortParagraph = container('This paragraph is short, but should still be processed.');
-  const tooShort = container('short text');
-  const batches = [];
-  const context = {
-    config: { learnedWords: [{ original: 'cc++' }, { original: '中文词' }] },
-    pendingContainers: new Set([eligible, shortParagraph, tooShort]), processedFingerprints: new Set(),
-    MAX_SEGMENTS_PER_BATCH: 10, MAX_SEGMENTS_PER_REQUEST: 5, REQUEST_INTERVAL_MS: 0,
-    debounce: fn => fn, getTextContent: element => element.text, isCodeText: () => false,
-    getElementPath: () => 'p', generateFingerprint: text => text,
-    processBatchSegments: async batch => { batches.push(batch); }
-  };
-  const pending = section('  const processPendingContainers = debounce(', '  // 批量处理多个段落');
-  vm.runInNewContext(matcher + '\nlet isProcessing = false;\n' + pending +
-    '\nthis.process = processPendingContainers;', context);
-  await context.process();
-  assert.doesNotMatch(batches[0][0].filteredText, /cc\+\+|中文词/i);
-  assert.equal(batches[0].length, 2);
-  assert.equal(batches[0][1].element, shortParagraph);
-  assert.equal(eligible.hasAttribute('data-vocabmeld-processing'), false);
-  assert.equal(tooShort.hasAttribute('data-vocabmeld-processing'), false);
-  context.pendingContainers.add(eligible);
-  context.processBatchSegments = async () => { throw new Error('test failure'); };
-  await assert.rejects(context.process(), /test failure/);
-  assert.equal(eligible.hasAttribute('data-vocabmeld-processing'), false);
 });
 
 test('memorized words use the learning language and selected words avoid duplicate requests', async () => {
