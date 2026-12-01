@@ -1,5 +1,5 @@
 import './browser-translator.js';
-import { processTabPage } from './pdf-tabs.mjs';
+import { processTabPage, sendPageCommand } from './pdf-tabs.mjs';
 
 /**
  * VocabMeld 后台脚本
@@ -284,6 +284,14 @@ chrome.runtime.onInstalled.addListener((details) => {
   
   // 创建右键菜单
   createContextMenus();
+  // An extension update invalidates receivers in existing Gemini conversations.
+  // Reconnect those tabs without reloading a conversation or losing its draft.
+  if (details.reason === 'install' || details.reason === 'update') {
+    chrome.tabs.query({ url: 'https://gemini.google.com/*' }).then(tabs =>
+      Promise.allSettled(tabs.filter(tab => !tab.discarded && tab.status === 'complete')
+        .map(tab => sendPageCommand(tab, { action: 'getStatus' })))
+    ).catch(console.debug);
+  }
 });
 
 // 创建右键菜单
@@ -309,7 +317,7 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
     const word = info.selectionText.trim();
     if (word && word.length < 50) {
       // 发送到 content script 进行翻译后再添加到记忆列表
-      chrome.tabs.sendMessage(tab.id, {
+      sendPageCommand(tab, {
         action: 'translateAndAddToMemorize',
         word: word
       }).catch(err => {

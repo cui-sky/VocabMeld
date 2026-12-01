@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { localPdfUrl, openPdfReader, processTabPage } from '../js/pdf-tabs.mjs';
 import { pageParagraphs } from '../js/pdf-text.mjs';
+import { readFileSync } from 'node:fs';
 
 test('reflow preserves glyph runs, word spacing and Chinese line breaks', () => {
   const items = [
@@ -12,6 +13,38 @@ test('reflow preserves glyph runs, word spacing and Chinese line breaks', () => 
   ];
   assert.deepEqual(pageParagraphs(items), ['Photopolymerization is a material process.', '我们在研究光学材料。']);
   assert.deepEqual(pageParagraphs([{ str: '', hasEOL: true }]), []);
+});
+
+test('an already-open Gemini tab gets the manifest scripts and retries the original command in the same document', async t => {
+  const manifest = JSON.parse(readFileSync(new URL('../manifest.json', import.meta.url), 'utf8'));
+  const tab = { id: 5, url: 'https://gemini.google.com/app/test' };
+  const events = [];
+  globalThis.chrome = {
+    runtime: { getManifest: () => manifest, getURL: () => 'chrome-extension://test/pdf.html' },
+    tabs: { async sendMessage(id, message, options) {
+      events.push(['message', id, message.action, options]);
+      if (!options) throw new Error('Could not establish connection. Receiving end does not exist.');
+      return { lazy: true };
+    } },
+    scripting: {
+      async executeScript(args) { events.push(['inject', args]); return [{ documentId: 'old-tab' }]; },
+      async insertCSS(args) { events.push(['style', args]); }
+    }
+  };
+  t.after(() => delete globalThis.chrome);
+  assert.deepEqual(await processTabPage(tab), { lazy: true });
+  assert.deepEqual(events, [
+    ['message', 5, 'processPage', undefined],
+    ['inject', { target: { tabId: 5 }, files: manifest.content_scripts[0].js }],
+    ['style', { target: { tabId: 5, documentIds: ['old-tab'] }, files: manifest.content_scripts[0].css }],
+    ['message', 5, 'processPage', { documentId: 'old-tab' }]
+  ]);
+  events.length = 0;
+  await assert.rejects(processTabPage({ id: 6, url: 'edge://settings/' }), /普通网页/);
+  assert.equal(events.length, 1);
+  chrome.tabs.sendMessage = async () => { throw new Error('Tab was closed'); };
+  await assert.rejects(processTabPage(tab), /Tab was closed/);
+  assert.equal(events.length, 1);
 });
 
 test('local native PDF and reader tabs use their own routes, ordinary pages keep the content-script route', async t => {

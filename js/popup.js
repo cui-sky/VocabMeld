@@ -14,6 +14,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const cacheSize = document.getElementById('cacheSize');
   const hitRate = document.getElementById('hitRate');
   const processBtn = document.getElementById('processBtn');
+  const processStatus = document.getElementById('processStatus');
   document.getElementById('openPdfBtn').addEventListener('click', async () => {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     await openPdfReader(tab);
@@ -160,6 +161,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   // 处理页面按钮
   processBtn.addEventListener('click', async () => {
     processBtn.disabled = true;
+    processStatus.hidden = true;
     processBtn.innerHTML = `
       <svg class="spinning" viewBox="0 0 24 24" width="18" height="18">
         <path fill="currentColor" d="M12,4V2A10,10 0 0,0 2,12H4A8,8 0 0,1 12,4Z"/>
@@ -169,13 +171,16 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     try {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-      if (tab) {
-        await processTabPage(tab);
-        resetProcessBtn();
-        loadData();
-      }
+      if (!tab) throw new Error('请先打开要处理的网页。');
+      const result = await processTabPage(tab);
+      if (result?.error) throw new Error(result.error);
+      if (result?.disabled) throw new Error('请先开启 VocabMeld。');
+      if (result?.excluded) throw new Error('当前站点已被学习设置排除。');
+      loadData();
     } catch (e) {
-      console.error('Error processing page:', e);
+      processStatus.textContent = 'VocabMeld 未能处理此页。' + e.message;
+      processStatus.hidden = false;
+    } finally {
       resetProcessBtn();
     }
   });

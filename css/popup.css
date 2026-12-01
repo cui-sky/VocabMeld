@@ -265,6 +265,14 @@ body {
   margin-bottom: 16px;
 }
 
+#processStatus {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
 .btn {
   display: flex;
   align-items: center;

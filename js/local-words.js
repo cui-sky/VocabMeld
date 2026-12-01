@@ -1,6 +1,7 @@
 // Browser Translator supplies translations, not phonetics or CEFR ratings.
 (() => {
   'use strict';
+  if (globalThis.VocabMeldLocalWords) return;
   const functionWords = {
     en: 'a an the to of in on at as is are was were be been being am for from that this those these with and or but by so we it its he she they you your their his her our have has had do does did there here not will would can could should i my me us them also which what when how than then into about through',
     zh: '这些 那些 这个 那个 这里 那里 这样 那样 我们 你们 他们 她们 它们 大家 一个 一些 已经 以及 但是 还是 就是 可以 如果 因为 所以 而且 不是 没有 什么 怎么 然后 這些 這個 那個 這裡 那裡 我們 你們 他們 已經 還是 因為 沒有 什麼 怎麼 然後 的 了 和 是 也 在 就 与 并 你 我 他 吗 嗎 呢 很',

@@ -7,6 +7,8 @@
 
 (async function() {
   'use strict';
+  // Declarative loading and a manual reconnect can reach the same document.
+  if (globalThis.vocabMeldContentReady) return globalThis.vocabMeldContentReady;
 
   // ============ 配置常量 ============
   const CEFR_LEVELS = ['A1', 'A2', 'B1', 'B2', 'C1', 'C2'];
@@ -2473,10 +2475,13 @@ ${originalWord}
     selectionPopup.className = 'vocabmeld-selection-popup';
     selectionPopup.setAttribute('data-theme', config?.theme || 'dark');
     selectionPopup.style.display = 'none';
-    selectionPopup.innerHTML = '<button class="vocabmeld-add-memorize">添加到需记忆</button>';
+    const addButton = document.createElement('button');
+    addButton.className = 'vocabmeld-add-memorize';
+    addButton.textContent = '添加到需记忆';
+    selectionPopup.appendChild(addButton);
     document.body.appendChild(selectionPopup);
 
-    selectionPopup.querySelector('button').addEventListener('click', async () => {
+    addButton.addEventListener('click', async () => {
       const selection = window.getSelection();
       const text = selection.toString().trim();
       if (text && text.length < 50) {
@@ -2702,7 +2707,7 @@ ${originalWord}
     // 监听来自 popup 或 background 的消息
     chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       if (message.action === 'processPage') {
-        processPage().then(sendResponse);
+        processPage().then(sendResponse, error => sendResponse({ error: error.message }));
         return true;
       }
       if (message.action === 'restorePage') {
@@ -2748,7 +2753,9 @@ ${originalWord}
     await loadConfig();
     await loadWordCache();
 
-    
+    // The previous extension context may have left its floating controls behind.
+    document.querySelectorAll('body > .vocabmeld-tooltip, body > .vocabmeld-selection-popup')
+      .forEach(control => control.remove());
     createTooltip();
     createSelectionPopup();
     
@@ -2761,10 +2768,14 @@ ${originalWord}
   }
 
   // 启动
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', init);
-  } else {
-    init();
-  }
+  // executeScript waits for this promise, so its next message reaches the listener.
+  const domReady = document.readyState === 'loading'
+    ? new Promise(resolve => document.addEventListener('DOMContentLoaded', resolve, { once: true }))
+    : Promise.resolve();
+  globalThis.vocabMeldContentReady = domReady.then(init).catch(error => {
+    delete globalThis.vocabMeldContentReady;
+    throw error;
+  });
+  return globalThis.vocabMeldContentReady;
 
 })();
