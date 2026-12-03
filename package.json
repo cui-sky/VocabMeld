@@ -1,6 +1,6 @@
 {
   "name": "vocabmeld",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "description": "沉浸式语言学习 Chrome 插件 - 在日常浏览中自然习得语言",
   "scripts": {
     "test": "node --test",

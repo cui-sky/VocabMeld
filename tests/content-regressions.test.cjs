@@ -117,6 +117,7 @@ test('specific-word processing includes short and repeated identical containers'
     config: { enabled: true }, pageGeneration: 1, shouldProcessSite: () => true,
     document: { body: {} }, walkPageContent: (root, onText) => nodes.forEach(onText),
     getMutationContainer: node => node.parentElement, isCodeText: () => false, getTextContent: () => 'cat',
+    savedMemorizeTranslation: () => null,
     translateSpecificWords: async () => [{ original: 'cat', translation: '猫' }],
     applyReplacements: (element, replacements, all) => { calls.push({ element, all }); return 1; }
   };
@@ -127,42 +128,36 @@ test('specific-word processing includes short and repeated identical containers'
   assert.equal(calls.every(call => call.all), true);
 });
 
-test('memorized words use the learning language and selected words avoid duplicate requests', async () => {
-  const processed = [];
-  let added = true;
+test('manual additions save both languages and apply the same translation on the page', async () => {
+  const processed = [], requests = [], saved = [];
+  const config = { nativeLanguage: 'zh-CN', targetLanguage: 'en', memorizeList: saved };
   const context = {
-    config: { nativeLanguage: 'zh-CN' }, showToast() {}, console,
-    translateSpecificWords: async words => [{
-      original: words[0], translation: words[0] === 'apple' ? '苹果' : 'apple'
-    }],
-    addToMemorizeList: async word => { if (added) processed.push(word); return added; },
-    processSpecificWords: async words => { processed.push(words[0]); }
+    config, showToast() {}, console,
+    translateSpecificWords: async ([word]) => {
+      requests.push(word);
+      if (word === '苹果') return [{ original: word, translation: 'apple', sourceLanguage: 'zh' }];
+      if (word === 'failure') throw new Error('offline');
+      throw new Error('Unexpected request');
+    },
+    chrome: { runtime: { sendMessage: async ({ entry }) => {
+      saved.push(entry);
+      return { success: true };
+    } } },
+    processSpecificWords: async ([word], [{ translation }]) => { processed.push([word, translation]); }
   };
   const language = section('  function detectLanguage(', '  function isCodeText(');
-  const selection = section('  async function translateAndAddToMemorize(', '  async function removeFromMemorizeList(');
+  const selection = section('  const pendingMemorizeWords', '  async function removeFromMemorizeList(');
   vm.runInNewContext(language + selection + '\nthis.add = translateAndAddToMemorize;', context);
+  await Promise.all([context.add('苹果'), context.add('苹果')]);
+  assert.equal(saved[0].word, 'apple');
+  assert.equal(saved[0].translation, '苹果');
   await context.add('apple');
-  assert.deepEqual(processed, ['apple']);
-  processed.length = 0;
-  added = false;
-  await context.add('apple');
-  assert.deepEqual(processed, ['apple']);
-  processed.length = 0;
-  added = true;
-  await context.add('苹果');
-  assert.deepEqual(processed, ['apple', '苹果']);
-});
-
-test('memorized words can be removed regardless of letter case', async () => {
-  const context = {
-    config: { memorizeList: [{ word: 'Apple' }], enabled: false },
-    chrome: { storage: { local: { set: (value, callback) => callback?.() } } },
-    showToast() {}
-  };
-  const add = section('  async function addToMemorizeList(', '  // 翻译后添加到记忆列表');
-  const remove = section('  async function removeFromMemorizeList(', '  // ============ DOM 处理 ============');
-  vm.runInNewContext(add + remove + '\nthis.add = addToMemorizeList; this.remove = removeFromMemorizeList;', context);
-  assert.equal(await context.add('apple'), false);
-  await context.remove('apple');
-  assert.equal(context.config.memorizeList.length, 0);
+  await context.add('lens', { translation: '透镜', sourceLanguage: 'en', difficulty: 'B1' });
+  await context.add('failure');
+  assert.deepEqual(requests, ['苹果', 'failure']);
+  assert.deepEqual(processed, [['苹果', 'apple'], ['apple', '苹果']]);
+  assert.equal(saved[2].translation, '透镜');
+  assert.equal(saved[2].difficulty, 'B1');
+  assert.equal(saved[3].word, 'failure');
+  assert.ok(!saved[3].translation);
 });

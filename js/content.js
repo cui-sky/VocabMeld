@@ -135,11 +135,10 @@
   }
 
   function getMemorizeWord(original, translation, sourceLanguage) {
-    if (config.translationEngine === 'browser') {
-      const pair = VocabMeldLocalWords.direction(original, config, sourceLanguage || document.documentElement.lang);
-      return pair?.fromNative ? (translation || original) : original;
-    }
-    return isNativeLanguage(detectLanguage(original), config.nativeLanguage)
+    const source = sourceLanguage || (config.translationEngine === 'browser'
+      ? VocabMeldLocalWords.direction(original, config, document.documentElement.lang)?.sourceLanguage
+      : detectLanguage(original));
+    return isNativeLanguage(source, config.nativeLanguage)
       ? (translation || original)
       : original;
   }
@@ -489,83 +488,73 @@
     }
   }
 
-  async function addToMemorizeList(word) {
-    if (!word || !word.trim()) {
-      console.warn('[VocabMeld] Invalid word for memorize list:', word);
-      return;
-    }
+  const pendingMemorizeWords = new Set();
 
-    const trimmedWord = word.trim();
-    const list = config.memorizeList || [];
-    const exists = list.some(w => w.word.toLowerCase() === trimmedWord.toLowerCase());
-
-    if (!exists) {
-      list.push({ word: trimmedWord, addedAt: Date.now() });
-      config.memorizeList = list;
-      chrome.storage.local.set({ memorizeList: list });
-
-      // 立即显示反馈，不等待翻译完成
-      showToast(`"${trimmedWord}" 已添加到记忆列表`);
-
-      // 后台异步处理翻译，不阻塞UI
-      if (config.enabled) {
-        processSpecificWords([trimmedWord]).catch(error => {
-          console.error('[VocabMeld] Error processing word:', trimmedWord, error);
-        });
-      }
-      return true;
-    } else {
-      showToast(`"${trimmedWord}" 已在记忆列表中`);
-      return false;
-    }
+  function savedMemorizeTranslation(word, reverse = false) {
+    const key = word.toLowerCase();
+    const entry = (config.memorizeList || []).find(item => typeof item.translation === 'string' && item.translation &&
+      item.nativeLanguage === config.nativeLanguage && item.learningLanguage === config.targetLanguage &&
+      (item.word.toLowerCase() === key || (reverse && item.translation.toLowerCase() === key)));
+    if (!entry) return null;
+    const fromLearningWord = entry.word.toLowerCase() === key;
+    return {
+      original: word, translation: fromLearningWord ? entry.translation : entry.word,
+      sourceLanguage: fromLearningWord ? entry.sourceLanguage : config.nativeLanguage,
+      phonetic: entry.phonetic, difficulty: entry.difficulty
+    };
   }
 
-  // 翻译后添加到记忆列表（用于划选添加场景）
-  async function translateAndAddToMemorize(word) {
-    if (!word || !word.trim()) return;
-
-    const engine = config.translationEngine;
-    const trimmedWord = word.trim();
-    showToast(`正在翻译 "${trimmedWord}"...`);
-
+  async function translateAndAddToMemorize(word, knownTranslation = null, languageHint = '') {
+    const original = word?.trim();
+    if (!original) return;
+    const key = original.toLowerCase();
+    if (pendingMemorizeWords.has(key)) return;
+    pendingMemorizeWords.add(key);
+    const { translationEngine, nativeLanguage, targetLanguage } = config;
     try {
-      // 调用翻译API获取翻译结果
-      const results = await translateSpecificWords([trimmedWord]);
-      if (engine !== config.translationEngine) return;
-      if (results && results.length > 0) {
-        const memorizeWord = getMemorizeWord(trimmedWord, results[0].translation, results[0].sourceLanguage);
-        const added = await addToMemorizeList(memorizeWord);
-        if (!added || memorizeWord.toLowerCase() !== trimmedWord.toLowerCase()) {
-          processSpecificWords([trimmedWord]).catch(console.error);
+      let result = knownTranslation || savedMemorizeTranslation(original, true);
+      let translationError;
+      if (!result) {
+        showToast(`正在翻译 “${original}”`);
+        try {
+          [result] = await translateSpecificWords([original], languageHint);
+        } catch (error) {
+          translationError = error;
         }
-      } else {
-        // 翻译失败，使用原文
-        addToMemorizeList(trimmedWord);
       }
-    } catch (error) {
-      if (error.name === 'AbortError' || engine !== config.translationEngine) return;
-      if (config.translationEngine === 'browser') {
-        reportBrowserTranslationError(error);
+      if (translationEngine !== config.translationEngine || nativeLanguage !== config.nativeLanguage ||
+          targetLanguage !== config.targetLanguage) result = null;
+      const translation = result?.translation?.trim();
+      const entry = { word: getMemorizeWord(original, translation, result?.sourceLanguage) };
+      if (translation) {
+        const reversed = entry.word !== original;
+        Object.assign(entry, {
+          translation: reversed ? original : translation,
+          sourceLanguage: reversed ? targetLanguage : (result.sourceLanguage || pageSourceLanguage(original, languageHint)),
+          nativeLanguage, learningLanguage: targetLanguage,
+          phonetic: result.phonetic || '', difficulty: result.difficulty || ''
+        });
+      }
+      const response = await chrome.runtime.sendMessage({ action: 'saveMemorizeWord', entry, original });
+      if (!response?.success) throw new Error(response?.error || '无法保存记忆词');
+      if (!translation) {
+        showToast(`已保存 “${original}”，${translationError?.message || '暂未取得译文，可重新添加重试'}`);
         return;
       }
-      console.error('[VocabMeld] Error translating word:', error);
-      // 翻译失败，使用原文
-      addToMemorizeList(trimmedWord);
+      showToast(`已加入需记忆：${entry.word} · ${entry.translation}`);
+      if (!knownTranslation) await processSpecificWords([original], [result]);
+    } catch (error) {
+      console.error('[VocabMeld] Failed to save or show memorized word:', error);
+      showToast(error.message);
+    } finally {
+      pendingMemorizeWords.delete(key);
     }
   }
 
   async function removeFromMemorizeList(word) {
-    if (!word || !word.trim()) return;
-    
-    const trimmedWord = word.trim();
-    const list = config.memorizeList || [];
-    const newList = list.filter(w => w.word.toLowerCase() !== trimmedWord.toLowerCase());
-    
-    if (newList.length !== list.length) {
-      config.memorizeList = newList;
-      await new Promise(resolve => chrome.storage.local.set({ memorizeList: newList }, resolve));
-      showToast(`"${trimmedWord}" 已从记忆列表移除`);
-    }
+    const response = await chrome.runtime.sendMessage({ action: 'removeMemorizeWord', word });
+    if (!response?.success) throw new Error(response?.error || '无法移除记忆词');
+    showToast(`“${word}” 已从记忆列表移除`);
   }
 
   // ============ DOM 处理 ============
@@ -1564,7 +1553,7 @@ ${originalWord}
     );
   }
 
-  async function processSpecificWords(targetWords) {
+  async function processSpecificWords(targetWords, providedTranslations) {
     if (!config?.enabled || !shouldProcessSite() || !targetWords?.length) {
       return 0;
     }
@@ -1588,7 +1577,14 @@ ${originalWord}
     const originalText = new Map(Array.from(containers, element => [element, getTextContent(element)]));
     let translations;
     try {
-      translations = await translateSpecificWords(targetWords, config.targetLanguage);
+      if (providedTranslations) {
+        translations = providedTranslations;
+      } else {
+        const matches = targetWords.map(word => savedMemorizeTranslation(word));
+        const missing = targetWords.filter((word, index) => !matches[index]);
+        translations = matches.filter(Boolean);
+        if (missing.length) translations.push(...await translateSpecificWords(missing, config.targetLanguage));
+      }
     } catch (error) {
       if (config.translationEngine === 'browser') reportBrowserTranslationError(error);
       throw error;
@@ -2510,11 +2506,13 @@ ${originalWord}
     selectionPopup.appendChild(addButton);
     document.body.appendChild(selectionPopup);
 
-    addButton.addEventListener('click', async () => {
+    addButton.addEventListener('mousedown', event => event.preventDefault());
+    addButton.addEventListener('click', () => {
       const selection = window.getSelection();
-      const text = selection.toString().trim();
+      const text = selection?.toString().trim();
       if (text && text.length < 50) {
-        translateAndAddToMemorize(text);
+        const hint = selection.anchorNode?.parentElement?.closest('[lang]')?.lang;
+        translateAndAddToMemorize(text, null, hint);
       }
       selectionPopup.style.display = 'none';
     });
@@ -2616,7 +2614,11 @@ ${originalWord}
         const wordToAdd = getMemorizeWord(original, translation, memorizeBtn.dataset.sourceLanguage);
 
         if (!isActive) {
-          addToMemorizeList(wordToAdd);
+          translateAndAddToMemorize(original, {
+            translation, sourceLanguage: memorizeBtn.dataset.sourceLanguage,
+            phonetic: currentTooltipElement?.dataset.phonetic,
+            difficulty: currentTooltipElement?.dataset.difficulty
+          });
           memorizeBtn.classList.add('active');
           memorizeBtn.title = '已在记忆列表';
           // 更新图标为实心
@@ -2626,7 +2628,7 @@ ${originalWord}
             </svg>
           `;
         } else {
-          removeFromMemorizeList(wordToAdd);
+          removeFromMemorizeList(wordToAdd).catch(error => showToast(error.message));
           memorizeBtn.classList.remove('active');
           memorizeBtn.title = '添加到记忆';
           // 更新图标为镂空
@@ -2712,7 +2714,8 @@ ${originalWord}
               if (learned.has(el.dataset.original?.toLowerCase())) restoreOriginal(el);
             }
           } else if (config.autoProcess && intersectionObserver) {
-            processSpecificWords(added).catch(console.error);
+            const pending = added.filter(word => !pendingMemorizeWords.has(word.toLowerCase()));
+            processSpecificWords(pending).catch(console.error);
           }
         }
         return;
@@ -2775,7 +2778,7 @@ ${originalWord}
       if (message.action === 'translateAndAddToMemorize') {
         const word = message.word;
         if (word) {
-          translateAndAddToMemorize(word);
+          translateAndAddToMemorize(word, null, document.documentElement.lang);
           sendResponse({ success: true });
         } else {
           sendResponse({ success: false, error: 'No word provided' });

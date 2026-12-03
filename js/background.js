@@ -361,6 +361,32 @@ async function runInApiMode(operation) {
   return operation();
 }
 
+let memorizeWrite = Promise.resolve();
+
+function changeMemorizeList(update, sendResponse) {
+  const write = memorizeWrite.then(async () => {
+    const { memorizeList = [] } = await chrome.storage.local.get('memorizeList');
+    await chrome.storage.local.set({ memorizeList: update(memorizeList) });
+  });
+  memorizeWrite = write.catch(() => {});
+  write.then(() => sendResponse({ success: true }),
+    error => sendResponse({ success: false, error: error.message }));
+  return true;
+}
+
+function upsertMemorizeEntry(list, entry, original) {
+  const key = entry.word.trim().toLowerCase();
+  const originalKey = original?.trim().toLowerCase();
+  const index = list.findIndex(item => item.word.toLowerCase() === key);
+  if (index >= 0 && !entry.translation) return list;
+  const previous = list[index] ||
+    list.find(item => !item.translation && item.word.toLowerCase() === originalKey);
+  const saved = { ...previous, ...entry, addedAt: previous?.addedAt || Date.now() };
+  const updated = index < 0 ? [...list, saved] : list.map((item, i) => i === index ? saved : item);
+  if (!entry.translation || originalKey === key) return updated;
+  return updated.filter(item => item.translation || item.word.toLowerCase() !== originalKey);
+}
+
 // 消息处理
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.action === 'updateFromGitHub') {
@@ -557,12 +583,20 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
   
-  // 清空需记忆列表
+  // 需记忆列表
+  if (message.action === 'saveMemorizeWord') {
+    if (typeof message.entry?.word !== 'string' || !message.entry.word.trim()) {
+      sendResponse({ success: false, error: '请输入要记忆的词。' });
+      return;
+    }
+    return changeMemorizeList(list => upsertMemorizeEntry(list, message.entry, message.original), sendResponse);
+  }
+  if (message.action === 'removeMemorizeWord') {
+    const key = message.word?.trim().toLowerCase();
+    return changeMemorizeList(list => list.filter(item => item.word.toLowerCase() !== key), sendResponse);
+  }
   if (message.action === 'clearMemorizeList') {
-    chrome.storage.local.set({ memorizeList: [] }, () => {
-      sendResponse({ success: true });
-    });
-    return true;
+    return changeMemorizeList(() => [], sendResponse);
   }
 });
 

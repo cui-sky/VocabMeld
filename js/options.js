@@ -1507,6 +1507,18 @@ document.addEventListener('DOMContentLoaded', async () => {
   let allMemorizeWords = [];
   let allCachedWords = [];
 
+  function loadMemorizeWords(list) {
+    allMemorizeWords = list.map(item => ({
+      original: item.word,
+      word: item.translation || '',
+      phonetic: item.phonetic || '',
+      addedAt: item.addedAt,
+      difficulty: item.difficulty || ''
+    }));
+    elements.statMemorizeWords.textContent = list.length;
+    filterMemorizeWords();
+  }
+
   // 加载词汇列表
   function loadWordLists(result, learnedWords, memorizeList) {
     learnedWords = learnedWords || [];
@@ -1520,16 +1532,9 @@ document.addEventListener('DOMContentLoaded', async () => {
       difficulty: w.difficulty || ''
     }));
     
-    allMemorizeWords = memorizeList.map(w => ({
-      original: w.word,
-      word: '',
-      addedAt: w.addedAt,
-      difficulty: w.difficulty || ''
-    }));
-    
     // 应用搜索和筛选
     filterLearnedWords();
-    filterMemorizeWords();
+    loadMemorizeWords(memorizeList);
     
     // 加载缓存
     chrome.storage.local.get('vocabmeld_word_cache', (data) => {
@@ -1801,10 +1806,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         chrome.storage.local.set({ learnedWords: list }, loadSettings);
       });
     } else if (type === 'memorize') {
-      chrome.storage.local.get('memorizeList', (result) => {
-        const list = (result.memorizeList || []).filter(w => w.word !== word);
-        chrome.storage.local.set({ memorizeList: list }, loadSettings);
-      });
+      await chrome.runtime.sendMessage({ action: 'removeMemorizeWord', word });
     }
   }
 
@@ -2735,6 +2737,9 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // 监听 storage 变化（实时响应其他页面的主题切换）
   chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName === 'local' && changes.memorizeList) {
+      loadMemorizeWords(changes.memorizeList.newValue || []);
+    }
     if (areaName === 'sync' && changes.targetToNativeStyle) {
       elements.targetToNativeStyle.value = changes.targetToNativeStyle.newValue || 'inherit';
     }

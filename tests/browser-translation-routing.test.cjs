@@ -34,8 +34,9 @@ async function worker(t, mode) {
   const requests = [], words = [];
   const event = { addListener() {} };
   let listener;
+  const local = storageArea({});
   const chrome = {
-    storage: { sync: storageArea(settings), local: storageArea({}), onChanged: event },
+    storage: { sync: storageArea(settings), local, onChanged: event },
     runtime: {
       onInstalled: event,
       onMessage: { addListener(handler) { listener = handler; } }
@@ -80,8 +81,24 @@ async function worker(t, mode) {
       if (open !== true) reject(new Error('Message channel was not kept open for ' + message.action));
     });
   }
-  return { send, requests, words, settings, native };
+  return { send, requests, words, settings, native, local };
 }
+
+test('memorize writes preserve distinct additions and replace an untranslated fallback', async t => {
+  const { send, local } = await worker(t, 'browser');
+  await Promise.all([
+    send({ action: 'saveMemorizeWord', entry: { word: '论文' }, original: '论文' }),
+    send({ action: 'saveMemorizeWord', entry: { word: 'Polymer', translation: '聚合物' }, original: 'Polymer' })
+  ]);
+  const first = (await local.get('memorizeList')).memorizeList[0];
+  await send({ action: 'saveMemorizeWord', entry: { word: 'paper', translation: '论文' }, original: '论文' });
+  await send({ action: 'saveMemorizeWord', entry: { word: 'paper' }, original: 'paper' });
+  const { memorizeList } = await local.get('memorizeList');
+  assert.deepEqual(memorizeList.map(item => [item.word, item.translation]), [['Polymer', '聚合物'], ['paper', '论文']]);
+  assert.equal(memorizeList[1].addedAt, first.addedAt);
+  await send({ action: 'removeMemorizeWord', word: 'polymer' });
+  assert.deepEqual((await local.get('memorizeList')).memorizeList.map(item => item.word), ['paper']);
+});
 
 test('the real message listener translates a browser word batch in order without fetching', async t => {
   const { send, requests, words } = await worker(t, 'browser');
