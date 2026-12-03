@@ -126,6 +126,8 @@ Under More, manually upload or restore a WebDAV backup using the full HTTPS file
 | Translation Only | `translated` — Hover to see original |
 | Original(Translation) | `original(translated)` |
 
+In Behavior settings, you can override the display style when reading in your learning language. Choose the original-only option to keep the original word in the text and reveal its translation on hover or keyboard focus.
+
 ### Site Rules
 
 - **All Sites Mode**: Run on all websites by default, with exclusion list

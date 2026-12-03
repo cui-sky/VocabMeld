@@ -43,6 +43,7 @@ test('settings export preserves endpoints and requires opt-in for all API keys',
     return JSON.parse(JSON.stringify((await context.collect()).settings));
   }
   const syncData = {
+    targetToNativeStyle: 'original-only',
     translationEngine: 'browser',
     apiKey: 'single-secret',
     apiEndpoints: [
@@ -53,6 +54,7 @@ test('settings export preserves endpoints and requires opt-in for all API keys',
   };
   const redacted = await exportSettings(syncData, false);
   assert.equal(redacted.translationEngine, 'browser');
+  assert.equal(redacted.targetToNativeStyle, 'original-only');
   assert.deepEqual(redacted.apiEndpoints.map(ep => [ep.id, ep.apiKey]), [['one', ''], ['two', '']]);
   assert.equal(redacted.apiKey, '');
   assert.equal(redacted.apiConfigs.old.apiKey, '');
@@ -64,6 +66,7 @@ test('settings export preserves endpoints and requires opt-in for all API keys',
   assert.equal(full.apiKey, syncData.apiKey);
   assert.equal('apiEndpoints' in await exportSettings({}, false), false);
   assert.equal((await exportSettings({}, false)).translationEngine, 'api');
+  assert.equal((await exportSettings({}, false)).targetToNativeStyle, 'inherit');
 });
 
 test('WebDAV uses HTTPS, explicit credentials and refuses unsafe URLs and HTTP failures', async () => {
@@ -117,11 +120,12 @@ test('backup restore validates input, removes duplicate cache entries, and surfa
   assert.equal(writes.length, 0);
   await assert.rejects(context.restore({ version: '1.0', settings: { translationEngine: 'unknown' } }), /翻译方式/);
   await context.restore({
-    version: '0.9', settings: JSON.parse('{"theme":"dark","translationEngine":"browser","__proto__":{"polluted":true},"unrelated":"ignore"}'),
+    version: '0.9', settings: JSON.parse('{"theme":"dark","translationEngine":"browser","targetToNativeStyle":"original-only","__proto__":{"polluted":true},"unrelated":"ignore"}'),
     cache: [{ key: 'one', value: 1 }, { key: 'one', value: 2 }]
   });
   assert.equal(writes[0][1].theme, 'dark');
   assert.equal(writes[0][1].translationEngine, 'browser');
+  assert.equal(writes[0][1].targetToNativeStyle, 'original-only');
   assert.equal(Object.hasOwn(writes[0][1], '__proto__'), false);
   assert.equal(Object.hasOwn(writes[0][1], 'unrelated'), false);
   assert.equal(writes[1][1].vocabmeld_word_cache.length, 1);

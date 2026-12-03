@@ -27,11 +27,14 @@ test('a short chat word reaches the configured model with its punctuation and ca
   assert.equal(article.async, null);
   assert.equal(requests.length, 0);
   const chat = await context.translate('lens?', true);
-  assert.equal((await chat.async)[0].translation, '透镜');
+  const [fresh] = await chat.async;
+  assert.equal(fresh.translation, '透镜');
+  assert.equal(fresh.sourceLanguage, 'en');
   assert.equal(requests.length, 1);
   assert.match(requests[0], /## 文本：\nlens\?\n/);
   const repeat = await context.translate('lens?', true);
   assert.equal(repeat.async, null);
   assert.equal(repeat.immediate[0].translation, '透镜');
+  assert.equal(repeat.immediate[0].sourceLanguage, 'en');
   assert.equal(requests.length, 1);
 });

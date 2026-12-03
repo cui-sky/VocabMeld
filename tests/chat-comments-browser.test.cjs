@@ -25,6 +25,14 @@ test('Chromium discovers and restores Gemini messages and nested Bilibili commen
   assert.ok(startup > 0);
   const checks = () => {
     config = { enabled: true, translationStyle: 'translation-original' };
+    Object.assign(config, { nativeLanguage: 'zh-CN', targetLanguage: 'en', targetToNativeStyle: 'original-only' });
+    const learning = createReplacementElement('lens', '透镜', '', '', 'en');
+    const native = createReplacementElement('透镜', 'lens', '', '', 'zh-CN');
+    if (learning.textContent !== 'lens' || learning.dataset.translation !== '透镜' || learning.tabIndex !== 0 ||
+        native.textContent !== 'lens(透镜)') throw new Error('direction-specific inline rendering failed');
+    config.targetToNativeStyle = 'inherit';
+    refreshReplacementDisplay(learning);
+    if (learning.textContent !== '透镜(lens)' || learning.hasAttribute('tabindex')) throw new Error('style change failed');
     function makeShadow(parent, tag) {
       const el = document.createElement(tag);
       parent.append(el);

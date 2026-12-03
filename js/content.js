@@ -248,6 +248,7 @@
             showAddMemorize: syncResult.showAddMemorize ?? true,
             cacheMaxSize: syncResult.cacheMaxSize || DEFAULT_CACHE_MAX_SIZE,
             translationStyle: syncResult.translationStyle || 'translation-original',
+            targetToNativeStyle: syncResult.targetToNativeStyle || 'inherit',
             ttsVoice: syncResult.ttsVoice || '',
             ttsRate: Number.isFinite(parsedTtsRate) ? parsedTtsRate : 1.0,
             theme: syncResult.theme || 'dark',
@@ -706,6 +707,21 @@
   }
 
   // ============ 文本替换 ============
+  function refreshReplacementDisplay(wrapper) {
+    const { original, translation, sourceLanguage } = wrapper.dataset;
+    const override = config.targetToNativeStyle;
+    let style = config.translationStyle || 'translation-original';
+    if (override && override !== 'inherit' && config.targetLanguage !== config.nativeLanguage) {
+      // Labels surviving an extension reload may predate source-language metadata.
+      const source = sourceLanguage || pageSourceLanguage(original, wrapper.closest('[lang]')?.lang);
+      if (isNativeLanguage(source, config.targetLanguage)) style = override;
+    }
+    wrapper.classList.toggle('vocabmeld-translated-stacked', style === 'translation-stacked');
+    if (style === 'original-only') wrapper.tabIndex = 0;
+    else wrapper.removeAttribute('tabindex');
+    renderReplacementContent(wrapper, original, translation, style);
+  }
+
   function createReplacementElement(original, translation, phonetic, difficulty, sourceLanguage) {
     const wrapper = document.createElement('span');
     wrapper.className = 'vocabmeld-translated';
@@ -716,9 +732,7 @@
     if (sourceLanguage) wrapper.dataset.sourceLanguage = sourceLanguage;
     
     // 根据配置的样式生成不同的HTML
-    const style = config.translationStyle || 'translation-original';
-    wrapper.classList.toggle('vocabmeld-translated-stacked', style === 'translation-stacked');
-    renderReplacementContent(wrapper, original, translation, style);
+    refreshReplacementDisplay(wrapper);
     return wrapper;
   }
 
@@ -732,6 +746,9 @@
     };
 
     switch (style) {
+      case 'original-only':
+        wrapper.appendChild(document.createTextNode(original));
+        break;
       case 'translation-only':
         appendText('vocabmeld-word', translation);
         break;
@@ -899,6 +916,17 @@
   // ============ API 调用 ============
   const STOP_WORDS = new Set(['the', 'a', 'an', 'is', 'are', 'was', 'were', 'be', 'been', 'being', 'have', 'has', 'had', 'do', 'does', 'did', 'will', 'would', 'could', 'should', 'may', 'might', 'must', 'shall', 'can', 'need', 'dare', 'ought', 'used', 'to', 'of', 'in', 'for', 'on', 'with', 'at', 'by', 'from', 'as', 'into', 'through', 'during', 'before', 'after', 'above', 'below', 'between', 'under', 'again', 'further', 'then', 'once', 'here', 'there', 'when', 'where', 'why', 'how', 'all', 'each', 'few', 'more', 'most', 'other', 'some', 'such', 'no', 'nor', 'not', 'only', 'own', 'same', 'so', 'than', 'too', 'very', 'just', 'and', 'but', 'if', 'or', 'because', 'until', 'while', 'this', 'that', 'these', 'those', 'what', 'which', 'who', 'whom', 'i', 'you', 'he', 'she', 'it', 'we', 'they', 'me', 'him', 'her', 'us', 'them', 'my', 'your', 'his', 'its', 'our', 'their']);
 
+  function pageSourceLanguage(text, languageHint = '') {
+    const detected = detectLanguage(text);
+    if (detected !== 'en' || ![config.targetLanguage, config.nativeLanguage].some(lang => ['fr', 'de', 'es'].includes(lang))) {
+      return detected;
+    }
+    // Distinguish Latin-script learning languages when the script alone is ambiguous.
+    const hint = (languageHint || '').toLowerCase().split('-')[0];
+    if (['en', 'fr', 'de', 'es'].includes(hint) && ![config.targetLanguage, config.nativeLanguage].includes(hint)) return hint;
+    return VocabMeldLocalWords.direction(text, config, hint)?.sourceLanguage || detected;
+  }
+
   let lastBrowserError = '';
   let lastBrowserErrorAt = 0;
   function reportBrowserTranslationError(error) {
@@ -930,7 +958,7 @@
       throw new Error('API 未配置');
     }
 
-    const detectedLang = detectLanguage(text);
+    const detectedLang = pageSourceLanguage(text, languageHint);
     const isNative = isNativeLanguage(detectedLang, config.nativeLanguage);
     
     // 根据处理模式检查是否需要处理该文本
@@ -993,6 +1021,7 @@
         const idx = text.toLowerCase().indexOf(c.word.toLowerCase());
         return { 
           original: c.word, 
+          sourceLanguage: sourceLang,
           translation: c.translation, 
           phonetic: c.phonetic, 
           difficulty: c.difficulty, 
@@ -1169,6 +1198,7 @@ ${filteredText}
           const originalIndex = text.toLowerCase().indexOf(result.original.toLowerCase());
           return {
             ...result,
+            sourceLanguage: sourceLang,
             position: originalIndex >= 0 ? originalIndex : result.position
           };
         });
@@ -1185,7 +1215,7 @@ ${filteredText}
           )
           .map(c => {
             const idx = text.toLowerCase().indexOf(c.word.toLowerCase());
-            return { original: c.word, translation: c.translation, phonetic: c.phonetic, difficulty: c.difficulty, position: idx, fromCache: true };
+            return { original: c.word, sourceLanguage: sourceLang, translation: c.translation, phonetic: c.phonetic, difficulty: c.difficulty, position: idx, fromCache: true };
           });
         
         // API 结果也要过滤已学会单词
@@ -1225,7 +1255,7 @@ ${filteredText}
       return [];
     }
 
-    const detectedLang = detectLanguage(targetWords.join(' '));
+    const detectedLang = pageSourceLanguage(targetWords.join(' '), languageHint);
     const isNative = isNativeLanguage(detectedLang, config.nativeLanguage);
     const sourceLang = isNative ? config.nativeLanguage : detectedLang;
     const targetLang = isNative ? config.targetLanguage : config.nativeLanguage;
@@ -1362,7 +1392,8 @@ ${uncached.join(', ')}
       }
     }
 
-    return allResults.filter(item => targetWords.some(w => w.toLowerCase() === item.original.toLowerCase()));
+    return allResults.filter(item => targetWords.some(w => w.toLowerCase() === item.original.toLowerCase()))
+      .map(item => ({ ...item, sourceLanguage: pageSourceLanguage(item.original, sourceLang) }));
   }
 
   function updateWordOnPage(originalWord, result) {
@@ -1372,9 +1403,7 @@ ${uncached.join(', ')}
       el.dataset.translation = result.translation;
       el.dataset.phonetic = result.phonetic || '';
       el.dataset.difficulty = result.difficulty || (config.translationEngine === 'browser' ? '' : 'B1');
-      const style = config.translationStyle || 'translation-original';
-      el.classList.toggle('vocabmeld-translated-stacked', style === 'translation-stacked');
-      renderReplacementContent(el, el.dataset.original, result.translation, style);
+      refreshReplacementDisplay(el);
     }
   }
 
@@ -1422,7 +1451,7 @@ ${uncached.join(', ')}
     
     showToast('正在重新翻译...');
     
-    const detectedLang = detectLanguage(originalWord);
+    const detectedLang = targetElement.dataset.sourceLanguage || pageSourceLanguage(originalWord, targetElement.closest('[lang]')?.lang);
     const isNative = isNativeLanguage(detectedLang, config.nativeLanguage);
     const sourceLang = isNative ? config.nativeLanguage : detectedLang;
     const targetLang = isNative ? config.targetLanguage : config.nativeLanguage;
@@ -1874,9 +1903,9 @@ ${originalWord}
           finishContainer(element, state);
           continue;
         }
-        const lang = detectLanguage(filteredText);
+        const lang = pageSourceLanguage(filteredText, element.closest('[lang]')?.lang);
         if (!groups.has(lang)) groups.set(lang, []);
-        const segment = { element, state, revision: state.revision, text, filteredText };
+        const segment = { element, state, revision: state.revision, text, filteredText, lang };
         groups.get(lang).push(segment);
         marked.push(segment);
         element.setAttribute('data-vocabmeld-processing', 'true');
@@ -1940,7 +1969,7 @@ ${originalWord}
       const batches = browser ? segments.map(segment => [segment]) : [segments];
       for (const batch of batches) {
         if (!batch.some(isCurrentSegment)) continue;
-        const hint = browser ? batch[0].element.closest('[lang]')?.lang || document.documentElement.lang : '';
+        const hint = browser ? batch[0].element.closest('[lang]')?.lang || document.documentElement.lang : batch[0].lang;
         const result = await translateText(batch.map(s => s.filteredText).join('\n\n---\n\n'),
           batch.some(s => minimumTextLength(s.element) < 20), hint);
         applyResults(result.immediate, batch);
@@ -2493,6 +2522,18 @@ ${originalWord}
 
   // ============ 事件处理 ============
   function setupWordHover(root) {
+    root.addEventListener('focusin', event => {
+      if (event.target.matches?.('.vocabmeld-translated[tabindex]')) {
+        cancelHideTooltip();
+        showTooltip(event.target);
+      }
+    });
+    root.addEventListener('focusout', event => {
+      if (event.target.matches?.('.vocabmeld-translated[tabindex]') && !tooltip?.contains(event.relatedTarget)) hideTooltip();
+    });
+    root.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && currentTooltipElement) hideTooltip(true);
+    });
     root.addEventListener('mouseover', (e) => {
       const target = e.target.closest('.vocabmeld-translated');
       const tooltipTarget = e.target.closest('.vocabmeld-tooltip');
@@ -2694,9 +2735,12 @@ ${originalWord}
           if (wasActive || changes.enabled || changes.siteMode) restoreAll();
           return;
         }
-        const reset = ['difficultyRange', 'difficultyLevel', 'intensity', 'translationStyle',
+        const reset = ['difficultyRange', 'difficultyLevel', 'intensity',
           'processMode', 'nativeLanguage', 'targetLanguage', 'translationEngine'].some(key => key in changes);
         if (reset && !engineChanged) restoreAll();
+        if (!reset && (changes.translationStyle || changes.targetToNativeStyle)) {
+          for (const el of queryPageElements('.vocabmeld-translated')) refreshReplacementDisplay(el);
+        }
         const activationChanged = ['autoProcess', 'enabled', 'siteMode', 'allowedSites',
           'excludedSites', 'blacklist'].some(key => key in changes);
         if ((reset && (wasActive || config.autoProcess)) ||
@@ -2754,8 +2798,14 @@ ${originalWord}
     await loadWordCache();
 
     // The previous extension context may have left its floating controls behind.
-    document.querySelectorAll('body > .vocabmeld-tooltip, body > .vocabmeld-selection-popup')
-      .forEach(control => control.remove());
+    const oldControls = document.querySelectorAll('body > .vocabmeld-tooltip, body > .vocabmeld-selection-popup');
+    oldControls.forEach(control => control.remove());
+    if (oldControls.length && config.targetToNativeStyle !== 'inherit') {
+      for (const el of queryPageElements('.vocabmeld-translated')) {
+        ensureShadowWordStyles(el);
+        refreshReplacementDisplay(el);
+      }
+    }
     createTooltip();
     createSelectionPopup();
     

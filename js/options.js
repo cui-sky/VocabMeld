@@ -124,6 +124,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     showAddMemorize: document.getElementById('showAddMemorize'),
     cacheMaxSizeRadios: document.querySelectorAll('input[name="cacheMaxSize"]'),
     translationStyleRadios: document.querySelectorAll('input[name="translationStyle"]'),
+    targetToNativeStyle: document.getElementById('targetToNativeStyle'),
     themeRadios: document.querySelectorAll('input[name="theme"]'),
     
     // 主题样式
@@ -1430,6 +1431,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       });
       
       const translationStyle = result.translationStyle || 'translation-original';
+      elements.targetToNativeStyle.value = result.targetToNativeStyle || 'inherit';
       elements.translationStyleRadios.forEach(radio => {
         radio.checked = radio.value === translationStyle;
       });
@@ -1849,6 +1851,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       showAddMemorize: elements.showAddMemorize.checked,
       cacheMaxSize: parseInt(document.querySelector('input[name="cacheMaxSize"]:checked').value),
       translationStyle: document.querySelector('input[name="translationStyle"]:checked').value,
+      targetToNativeStyle: elements.targetToNativeStyle.value || 'inherit',
       ttsVoice: elements.ttsVoice.value,
       ttsRate: parseFloat(elements.ttsRate.value),
       siteMode: document.querySelector('input[name="siteMode"]:checked').value,
@@ -1945,6 +1948,9 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     elements.translationStyleRadios.forEach(radio => {
       radio.addEventListener('change', () => debouncedSave(200));
+    });
+    elements.targetToNativeStyle.addEventListener('change', () => {
+      chrome.storage.sync.set({ targetToNativeStyle: elements.targetToNativeStyle.value });
     });
 
     // 主题 - 改变时立即应用并保存
@@ -2364,6 +2370,7 @@ document.addEventListener('DOMContentLoaded', async () => {
           showAddMemorize: syncData.showAddMemorize,
           cacheMaxSize: syncData.cacheMaxSize,
           translationStyle: syncData.translationStyle,
+          targetToNativeStyle: syncData.targetToNativeStyle || 'inherit',
           theme: syncData.theme,
           colorTheme: syncData.colorTheme,
           customTheme: syncData.customTheme,
@@ -2442,6 +2449,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (Object.hasOwn(data.settings || {}, 'translationEngine') &&
           !['api', 'browser'].includes(data.settings.translationEngine)) throw new Error('翻译方式不受支持');
       const settingsKeys = [
+        'targetToNativeStyle',
         'translationEngine',
         'apiEndpoints', 'apiEndpoint', 'apiKey', 'modelName', 'apiConfigs', 'currentApiConfig',
         'nativeLanguage', 'targetLanguage', 'difficultyLevel', 'difficultyRange', 'intensity',
@@ -2727,6 +2735,9 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // 监听 storage 变化（实时响应其他页面的主题切换）
   chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName === 'sync' && changes.targetToNativeStyle) {
+      elements.targetToNativeStyle.value = changes.targetToNativeStyle.newValue || 'inherit';
+    }
     if (areaName === 'sync' && changes.translationEngine) {
       const engine = changes.translationEngine.newValue === 'browser' ? 'browser' : 'api';
       if (engine !== elements.translationEngine.value) {

@@ -61,7 +61,7 @@ function fixture(paragraphs, translate, learnedWords = []) {
     },
     isExcludedTextTree: node => !!node.owned, getMutationContainer: node => node.owner || null,
     getTextContent: el => el.text, minimumTextLength: el => el.chat ? 2 : 20,
-    isCodeText: () => false, detectLanguage: text => /[\u4e00-\u9fff]/.test(text) ? 'zh' : 'en',
+    isCodeText: () => false, pageSourceLanguage: text => /[\u4e00-\u9fff]/.test(text) ? 'zh' : 'en',
     translateText: translate, applyReplacements: (el, words) => replacements.push({ el, words }),
     repairRewrittenText() {}
   };
